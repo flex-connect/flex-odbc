@@ -2,7 +2,7 @@
 id: CI026-ci-speedup-step1
 kind: issue
 state: resolved
-status_text: resolved (2027-01-02)
+status_text: resolved (2027-01-02, PR #1237)
 title: CI speedup step 1: reuse the release perf artifact and merge debug Rust builds
 date: 2027-01-01
 track: ci
@@ -21,3 +21,4 @@ updated: 2027-01-02
 - Expected: the release benchmark binary is built once and reused as an artifact; one debug cargo invocation builds the harness, perf tool, and Rust sample without changing coverage; the sample build can be skipped in release; docs and queue helpers avoid redundant git processes and fixed sleeps.
 - Needed: add the `flex-odbc-perf-release` artifact and `CARGO_BIN_EXE_flex-odbc-perf` consumption with a missing-path fail-fast in `perf.ps1`; add `build-sdk.ps1 -SkipSample`; merge debug builds in CI and `test.ps1`; batch missing-path ignore checks in `check-agent-docs.ps1`; wait with `WaitForExit(10000)` in `claude-invoke.ps1`; update gate self-tests and docs.
 - Resolved (2027-01-02): `build_release` builds `flex-odbc-perf --release --locked`, stages it into `artifacts-perf`, uploads `flex-odbc-perf-release`, keeps `save-target: 'true'`, and calls `build-sdk.ps1 -SkipSample`; `perf` needs `[build_debug, build_release]`, downloads the debug binaries and release perf tool, and sets `CARGO_BIN_EXE_flex-odbc-perf`; `perf.ps1` exits 1 naming a missing prebuilt path; `test.ps1` merges harness+rust-sample builds and `-SkipBuild` requires `rust-sidecar.exe`; `check-agent-docs.ps1` batches missing candidates through `git check-ignore --stdin -z`; `claude-invoke.ps1` wakes on child exit; gate self-tests added (`ci-perf-uses-release-artifact`, `ci-build-release-skip-sample`, `ci-build-debug-single-rust-build`).
+- PR: #1237
