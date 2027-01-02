@@ -1,5 +1,5 @@
 name: Stage downloaded binaries
-description: Place the flex-odbc-binaries artifact where the test tiers expect it.
+description: Place the flex-odbc-debug-binaries artifact where the test tiers expect it.
 
 runs:
   using: composite

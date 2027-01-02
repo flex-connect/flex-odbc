@@ -966,13 +966,16 @@ param(
   tool. It does not change the `-Dm` default `-Dll` path
   (`target\test-dll\debug\flex_odbc.dll`) or the profile of an explicit
   `--dll` artifact.
-- The prebuilt `CARGO_BIN_EXE_flex-odbc-perf` branch is unchanged: when the
-  variable names an existing file, the script runs that binary directly with
-  the same tool arguments and never invokes cargo, for either profile. The
-  report's `cargo_profile` therefore reflects that binary's own
-  `cfg!(debug_assertions)`; the script does not inspect or override it. (The
-  integration-test prebuilt binary is a debug test build, so a `-Profile
-  release` run through it reports `"debug"`.)
+- The prebuilt `CARGO_BIN_EXE_flex-odbc-perf` branch: when the variable names
+  an existing file, the script runs that binary directly with the same tool
+  arguments and never invokes cargo, for either profile. The report's
+  `cargo_profile` therefore reflects that binary's own `cfg!(debug_assertions)`;
+  the script does not inspect or override it. (The integration-test prebuilt
+  binary is a debug test build, so a `-Profile release` run through it reports
+  `"debug"`.) **Revision (CI speedup step 1, 2027-01-01):** when the variable
+  is set to a path that does not exist, the script exits 1 with stderr naming
+  the path and writes no report, instead of falling back to cargo; the CI
+  `perf` job sets it to the downloaded `artifacts\flex-odbc-perf.exe`.
 - The default `-Out` does not change with `-Profile`: it stays
   `<RepoRoot>/.local/perf/local.json` for `-Target local` (and the
   `perf-dm-nightly.md` defaults for the other targets). Release baselines are
@@ -1135,6 +1138,7 @@ host-only tooling tests (`replay: none`, `portability: host`).
 | Test | Kind | Assertion |
 | --- | --- | --- |
 | `perf_script_profile` | script (`tools/perf/tests/dm_script.rs` or a sibling `profile_script.rs`) | usage: `-Profile bogus`, `-Profile ''`, and `-Profile Release` (case-sensitive) each exit 2, stdout empty, stderr names `-Profile`, no report is written, and a stub `cargo` is never invoked; stub-cargo argv (a stub `cargo.cmd` first on `PATH`, `CARGO_BIN_EXE_flex-odbc-perf` unset): no `-Profile` and `-Profile debug` record `["run", "--locked", "-q", "-p", "flex-odbc-perf", "--", ...]` with no `--release`, while `-Profile release` records `["run", "--locked", "--release", "-q", "-p", "flex-odbc-perf", "--", ...]` with exactly one `--release` at index 2 and the tool arguments after `--` identical to the debug run (cover `-Target local` and `-Target mock`); prebuilt branch: with `CARGO_BIN_EXE_flex-odbc-perf` set to the test binary, `-Profile release` never invokes the stub cargo, exits 0, writes the report, and the report's `cargo_profile` equals that binary's own cfg (`"debug"` for the test build), not `"release"`; `-Profile release` without `-Out` leaves the default `-Out` unchanged |
+| `perf_script_prebuilt_missing` | script (`tools/perf/tests/dm_script.rs`) | with `CARGO_BIN_EXE_flex-odbc-perf` set to a missing path and a stub `cargo` first on `PATH`, `-Target mock` exits 1, stdout empty, stderr names the missing path, no report is written, and the stub cargo is never invoked (CI speedup step 1) |
 | `release_baselines_are_valid` | integration (`tools/perf/tests/`) | reads `tools/perf/baselines/local-release.json` and `tools/perf/baselines/mock-release.json` (never writes them): both parse, `schema == 1`, `iterations == 30`, `warmup == 5`, `cargo_profile == "release"`, `machine_tag.cargo_profile == "release"`, `generated_at` is a non-empty string, `machine_tag` has non-empty `os`/`os_build`/`arch`/`cpu`/`rustc`/`commit` with `os == "windows"`, `logical_cores >= 1`, `ram_bytes > 0`, and neither baseline nor tag carries `jar_sha256`, `dm_version`, or `driver_registered` (nor a top-level `dll_sha256`); `local-release.json` has `mode == "local"`, no `dll_sha256` in the tag, no top-level `target`/`transport`/`sidecar`, no tag `target`/`transport`, phase names equal `local::PHASES` (26) in order, and `samples == 30` for every phase; `mock-release.json` has `mode == "mock"`, `target == "mock"`, `transport == "dll"`, `scan_rows == 100000`, `machine_tag.target == "mock"`, `machine_tag.transport == "dll"`, `machine_tag.dll_sha256` is a 64-character lowercase hex string (the test DLL digest; a provenance-only comment in the test notes that `dll_sha256` is never matched), phase names equal `mock::PHASES` (28) in order, the 22 non-scan/non-LOB phases have `samples == 30`, the four `mock.scan.*` phases have `800_000` (`mock.scan.getdata.call`), `1_000` (`mock.scan.getdata.page100`), `100_000` (`mock.scan.bindcol.call`), `1_000` (`mock.scan.bindcol.page100`) samples at `--scan-rows 100000`, and the two `mock.lob.*` phases have `[30, 2_400]`; every `p50_ns`, `p95_ns`, `p99_ns`, and `throughput_per_sec` is a finite non-negative JSON number; `report::compare` reports `matched == false` and an empty `phases` for two otherwise identical tags differing only in `cargo_profile` (both directions), and a debug-tag mock report compared against `mock-release.json` is `matched == false` |
 | `adr_0016_names_dll_and_local_separately` | integration (`tools/perf/tests/`) | reads `docs/adr/0016-performance-benchmarking.md` from the crate's `../..`, collapses whitespace, asserts the §5 sentence `The gate runs --local and --target mock --dll <path> separately.` is present, and asserts the file contains neither `--dll --local` nor `--local --dll` (P14, satisfied by e79a7873) |
 | P11 re-assertion (no new test) | existing script tests | `perf_script_dll_mode`, `perf_script_environments`, and `perf_script_cargo_locked` in `tools/perf/tests/dm_script.rs` stay green: `-Dll` with `-Target mock`, `-ScanRows`, `-Environments`, and the `--locked` cargo fallback are already pinned by e79a7873 |

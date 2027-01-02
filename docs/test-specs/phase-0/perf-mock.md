@@ -1293,7 +1293,9 @@ and `-Profile` is specified in `perf-local.md`. For `-Target mock`:
   naming `-SkipLob`.
 - The cargo fallback is `cargo run --locked -q -p flex-odbc-perf -- ...`
   (`--release` after `--locked` with `-Profile release`); the prebuilt
-  `CARGO_BIN_EXE_flex-odbc-perf` branch runs that binary directly.
+  `CARGO_BIN_EXE_flex-odbc-perf` branch runs that binary directly, and a set
+  variable naming a missing file exits 1 naming the path instead of falling
+  back to cargo (CI speedup step 1).
 - P11's acceptance is pinned by `perf_script_dll_mode`,
   `perf_script_environments`, and `perf_script_cargo_locked` in
   `tools/perf/tests/dm_script.rs`: `.\scripts\perf.ps1 -Target mock -Dll

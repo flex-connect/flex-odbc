@@ -65,6 +65,11 @@ sidecar:
 .\scripts\build-sdk.ps1
 ```
 
+Pass `-SkipSample` to skip the debug Rust sample sidecar build (CI's
+`Build (release)` job uses it because `Build (debug)` already stages
+`rust-sidecar.exe`). With `-Register` in local mode the script warns that the
+printed `target\debug\rust-sidecar.exe` may then be missing.
+
 `.\scripts\build-sdk.ps1 -Register` additionally registers the built 64-bit
 driver and setup DLL in `HKLM\SOFTWARE\ODBC\ODBCINST.INI`, stages
 `config\setup-schema.json` beside the driver, and sets the user

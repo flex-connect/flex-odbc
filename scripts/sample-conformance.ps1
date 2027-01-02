@@ -1,5 +1,5 @@
 # CI helper: runs the cross-implementation conformance tiers against one sample
-# sidecar, using the flex-odbc-binaries artifact downloaded to artifacts/.
+# sidecar, using the flex-odbc-debug-binaries artifact downloaded to artifacts/.
 #
 # The `--sidecar` argument is a command line: the harness splits it once more
 # with CommandLineToArgvW before spawning. Quote the executable path so a

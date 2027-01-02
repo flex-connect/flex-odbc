@@ -147,17 +147,18 @@ Out of scope:
   - The other 8 (`dependency_scan`, `build_release`, `unit_test`,
     `client-simulator`, `abi_test`, `conformance`, `samples_rust`, `perf`)
     pass no components.
-- `ci.yml` has 8 `./.github/actions/cargo-cache` uses:
+- `ci.yml` has 7 `./.github/actions/cargo-cache` uses (the `perf` job
+  downloads the release benchmark binary artifact instead; step 1 CI speedup):
   - `build_debug`: `save-deps: 'true'`, `save-target: 'true'`, `target: debug`,
     `test-dll: 'true'`.
-  - `build_release`: `save-target: 'true'`, `target: release` (no `save-deps`).
+  - `build_release`: `save-target: 'true'`, `target: release` (no
+    `save-deps`).
   - `unit_test`: `target: debug` (no save flags, no `test-dll`).
   - `client-simulator`, `abi_test`, `conformance`, `samples_rust`:
     `target: debug`, `test-dll: 'true'` (no save flags).
-  - `perf`: `target: release` (no save flags).
 - No inline `dtolnay/rust-toolchain` remains in `ci.yml`. No cargo-cache
   consumer job (`build_debug`, `build_release`, `unit_test`, `client-simulator`,
-  `abi_test`, `conformance`, `samples_rust`, `perf`) uses `actions/cache`
+  `abi_test`, `conformance`, `samples_rust`) uses `actions/cache`
   inline; `dependency_scan` keeps its CI9 `actions/cache` step.
 
 ### CI8 — samples_rust uses the debug artifact
@@ -216,10 +217,11 @@ by the tester. Hermetic: reads repository files only.
   debug and release target cache blocks (path, key, restore-keys,
   `target == 'debug'`/`'release'`, `test-dll == 'true'` adding
   `target/test-dll`) with `save-target == 'true'` choosing `actions/cache` vs
-  `actions/cache/restore`; `ci.yml` has 8 uses with the per-job inputs above
-  (only `build_debug` sets `save-deps: 'true'`; `build_release` has no
-  `save-deps`); none of those 8 consumer jobs uses `actions/cache` inline
-  (`dependency_scan`'s CI9 cache step is allowed).
+  `actions/cache/restore`; `ci.yml` has 7 uses with the per-job inputs above
+  (only `build_debug` sets `save-deps: 'true'`; `build_release` sets
+  `save-target: 'true'` and neither sets `save`); none of those 7 consumer
+  jobs uses `actions/cache` inline (`dependency_scan`'s CI9 cache step is
+  allowed).
 - `ci-samples-rust-uses-artifact`: `samples_rust` has no `Build Rust sample`
   step and no `cargo build -p flex-odbc-rust-sample`; it copies
   `artifacts\rust-sidecar.exe` to `target\debug\rust-sidecar.exe` and keeps
@@ -234,11 +236,29 @@ by the tester. Hermetic: reads repository files only.
 - `ci-samples-csharp-no-baseline-build`: `samples_csharp` has no `Build the SQL
   Server baseline tool` step and no `SqlServerBaseline.csproj`; keeps
   `Sidecar.Tests.csproj` and `samples/csharp-sample/src/Sidecar.csproj`.
+- `ci-perf-uses-release-artifact` (CI026): `perf` keeps `install-rust`, has no
+  `cargo-cache` or `actions/cache`, `needs: [build_debug, build_release]`,
+  sets `CARGO_BIN_EXE_flex-odbc-perf` to
+  `${{ github.workspace }}\artifacts\flex-odbc-perf.exe`, downloads
+  `flex-odbc-debug-binaries` before `flex-odbc-perf-release` into `artifacts`,
+  and runs both enforced `perf.ps1` commands (local release and mock DLL
+  release against the merge-base baselines); `build_release` runs
+  `cargo build --release --locked -p flex-odbc-perf`, stages
+  `Join-Path $release "flex-odbc-perf.exe"` into `artifacts-perf`, and uploads
+  `flex-odbc-perf-release`.
+- `ci-build-release-skip-sample` (CI026): `build_release` runs
+  `.\scripts\build-sdk.ps1 -SkipSample` and no bare
+  `run: .\scripts\build-sdk.ps1`.
+- `ci-build-debug-single-rust-build` (CI026): `build_debug` runs one
+  `cargo build -p flex-odbc-test-harness -p flex-odbc-perf -p flex-odbc-rust-sample`
+  with no separate harness+perf build, no separate
+  `cargo build -p flex-odbc-rust-sample`, and no `Build Rust sample sidecar`
+  step.
 
 Red before implementation: `scripts/restrict-launch-dacl.ps1`,
 `.github/actions/install-rust/action.yml`, and
 `.github/actions/cargo-cache/action.yml` are absent; `ci.yml` still has inline
-`dtolnay/rust-toolchain`, inline `actions/cache` in the eight cargo-cache
+`dtolnay/rust-toolchain`, inline `actions/cache` in the seven cargo-cache
 consumer jobs, inline `SetAccessRuleProtection` in `unit_test`/`conformance` and in
 `stage-binaries/action.yml`; `dependency_scan` has no `cargo-deny-cache`;
 `samples_rust` still runs `Build Rust sample`; `samples_csharp` still builds
@@ -254,14 +274,15 @@ maps to one gate self-test ID:
 |---|---|---|
 | CI6 — shared DACL script extracted; unit_test/conformance/stage-binaries call it; no inline block | `ci-dacl-script-extracted` | `.\scripts\gate.ps1 -SelfTest` |
 | CI7 — `install-rust` composite action; 10 uses in ci.yml; no inline dtolnay | `ci-install-rust-action` | `.\scripts\gate.ps1 -SelfTest` |
-| CI7 — `cargo-cache` composite action with `save-deps`/`save-target`; 8 uses with per-job inputs; no inline `actions/cache` in those 8 jobs | `ci-cargo-cache-action` | `.\scripts\gate.ps1 -SelfTest` |
+| CI7 — `cargo-cache` composite action with `save-deps`/`save-target`; 7 uses with per-job inputs; no inline `actions/cache` in those 7 jobs | `ci-cargo-cache-action` | `.\scripts\gate.ps1 -SelfTest` |
 | CI8 — samples_rust copies the staged `rust-sidecar.exe` instead of rebuilding | `ci-samples-rust-uses-artifact` | `.\scripts\gate.ps1 -SelfTest` |
 | CI9 — dependency_scan caches `cargo-deny` binary keyed by version | `ci-cargo-deny-cache` | `.\scripts\gate.ps1 -SelfTest` |
 | CI10 — samples_csharp no longer builds `SqlServerBaseline.csproj` | `ci-samples-csharp-no-baseline-build` | `.\scripts\gate.ps1 -SelfTest` |
+| CI026 — perf downloads the release perf artifact; build_release skips the sample; build_debug builds harness+perf+sample in one invocation | `ci-perf-uses-release-artifact`, `ci-build-release-skip-sample`, `ci-build-debug-single-rust-build` | `.\scripts\gate.ps1 -SelfTest` |
 
 ## Verification commands
 
-- `.\scripts\gate.ps1 -SelfTest` — the six new test IDs fail before
+- `.\scripts\gate.ps1 -SelfTest` — the new test IDs fail before
   implementation and pass after; all existing IDs stay green.
 - `.\scripts\gate.ps1` — full local gate; a docs/scripts diff skips the Rust
   tiers and runs the docs checks and script self-tests.

@@ -818,15 +818,18 @@ sidecar from stage 2.
   statement, a null output pointer that is not dereferenced, and a count that
   does not change while fetching to the end. The captured `row_count_*`
   scenarios cover the same outcomes through the replay tier.
-- `scripts/test.ps1` builds `rust-sidecar.exe` first, then runs the harness CLI
-  in library and DLL modes against it; the sample crate has no dependency on
-  the harness. CI splits the build by profile: `build_debug` (`Build (debug)`)
-  runs formatting and lint, builds the test DLL, debug setup DLL, debug harness
-  CLI, mock sidecar, `rust-sidecar.exe`, debug perf tool, and dm-proxy,
-  smoke-tests the perf tool, and uploads the binaries as
-  `flex-odbc-debug-binaries`; `build_release` (`Build (release)`) runs
-  `build-sdk.ps1` for the release DLLs and schema, builds the release perf
-  tool, and uploads the DLLs and schema as `flex-odbc-release-binaries`.
+- `scripts/test.ps1` builds `rust-sidecar.exe` alongside the harness, then runs
+  the harness CLI in library and DLL modes against it; the sample crate has no
+  dependency on the harness. CI splits the build by profile: `build_debug`
+  (`Build (debug)`) runs formatting and lint, builds the test DLL, debug setup
+  DLL, and one cargo invocation for the debug harness CLI, mock sidecar,
+  `rust-sidecar.exe`, and debug perf tool, plus dm-proxy, smoke-tests the perf
+  tool, and uploads the binaries as `flex-odbc-debug-binaries`; `build_release`
+  (`Build (release)`) runs `build-sdk.ps1 -SkipSample` for the release DLLs and
+  schema, builds the release perf tool with `--locked`, and uploads the DLLs
+  and schema as `flex-odbc-release-binaries` and the tool as
+  `flex-odbc-perf-release` (the `perf` job downloads it instead of restoring a
+  release target cache).
   `unit_test` (`Unit tests`) checks out the full
   history and runs the host unit and proto contract tiers, the server, setup,
   and test-support tests, and the proto schema-compatibility guard after
@@ -1003,8 +1006,8 @@ Cross-implementation conformance uses the harness CLI (`test-harness`):
 `flex-odbc-test-harness` runs the lifecycle against every command in
 `FLEX_ODBC_CONFORMANCE_SIDECARS` (or repeated `--sidecar` arguments), either
 through the linked library (`--library`) or a built DLL (`--dll <path>`). CI's
-`build` job uploads the release DLL and the harness executable as the
-`flex-odbc-binaries` artifact. The `samples_rust`, `samples_csharp`, and
+`build_debug` job uploads the harness executable and test DLL as the
+`flex-odbc-debug-binaries` artifact. The `samples_rust`, `samples_csharp`, and
 `samples_java` jobs (`Rust sample`, `C# sample`, `Java sample`) download it,
 each build only their own sidecar, and run the downloaded harness in DLL mode
 against one `--sidecar` command through `scripts/sample-conformance.ps1`. A
@@ -1152,6 +1155,8 @@ dotnet run --project tools\sqlserver-baseline -c Release -- all   # re-capture b
 ```
 
 `-Parallel` runs the package tests, each harness test target, and the harness matrix as separate processes, at most `-Throttle` (default 4) at a time. It covers the same tiers as the sequential gate; the default stays the handoff gate.
+
+`-BuildOnly` builds the harness, mock sidecar, and `target\debug\rust-sidecar.exe` and exits before the suite; `-SkipBuild` reuses existing artifacts and requires `target\debug\rust-sidecar.exe` to exist.
 
 Every parallel job has a wall-clock bound: package jobs 900 s and harness tiers 1200 s. `-JobTimeoutSeconds <n>` overrides both (`0` disables the bound). A job past its bound is killed as a process tree, appends one `[timeout] <job>: killed after <n>s (process tree)` line to its log, and the job prints `TIMEOUT (<n>s)` and fails with exit `124`, so a wedged test fails the gate fast instead of blocking it. The in-job bound is the primary timeout; the parallel loop also stops a helper that wedges past its bound plus a 30 s grace and records the same `124`.
 

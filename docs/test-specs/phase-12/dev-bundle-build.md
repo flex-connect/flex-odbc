@@ -397,11 +397,15 @@ Build jobs (`.github/workflows/ci.yml`):
 
 - `build_debug` (`Build (debug)`) runs formatting and lint, builds the test DLL
   (`cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll`),
-  the debug setup DLL, the debug harness/mock/rust-sidecar, the debug perf
-  tool, and the dm-proxy, and uploads `flex-odbc-debug-binaries`.
-- `build_release` (`Build (release)`) runs `build-sdk.ps1` for the release
-  DLLs/setup DLL/schema and builds the release perf benchmark tool, uploading
-  `flex-odbc-release-binaries`.
+  the debug setup DLL, the debug harness/mock/rust-sidecar and debug perf tool
+  (one cargo invocation), and the dm-proxy, and uploads
+  `flex-odbc-debug-binaries`.
+- `build_release` (`Build (release)`) runs `build-sdk.ps1 -SkipSample` for the
+  release DLLs/setup DLL/schema and builds the release perf benchmark tool
+  (`cargo build --release --locked -p flex-odbc-perf`), uploading
+  `flex-odbc-release-binaries` and `flex-odbc-perf-release` (CI speedup step
+  1: the `perf` job downloads the release tool artifact instead of restoring a
+  release target cache).
 - The debug setup DLL and the Driver Manager call tracer are built only for
   `dev_bundle`; no other job consumes them.
 

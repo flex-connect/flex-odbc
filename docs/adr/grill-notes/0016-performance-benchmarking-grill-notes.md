@@ -24,6 +24,13 @@ Amendment record (2026-12-31): the owner promoted the CI `perf` job to a
 required check (Stage 3, `CI024-perf-ci-stage2-compare-enforce`),
 resolving G15; §5 and §8 were amended in place. No new grill was run.
 
+Amendment record (2027-01-01): CI speedup step 1 records in §5 how the CI
+`perf` job obtains the benchmark tool — `Build (release)` uploads the
+`flex-odbc-perf-release` artifact and the `perf` job downloads it (keeping
+`Install Rust` and dropping the release cargo cache) — plus the
+`build-sdk.ps1 -SkipSample` call and the `scripts/perf.ps1` missing-path
+fail-fast. No decision changed and no new grill was run.
+
 ## Method
 
 Three independent read-only reviewers, one per lens:

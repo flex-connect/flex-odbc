@@ -44,7 +44,7 @@ gap, and corrects the records.
   commands, so the library lifecycle wave is already covered for all three.
   Only the release-DLL lifecycle wave is Rust-only today.
 - CI's `csharp-sample` and `java-sample` jobs are the CI legs: each downloads
-  the `flex-odbc-binaries` artifact and runs the harness in DLL mode against its
+  the `flex-odbc-debug-binaries` artifact and runs the harness in DLL mode against its
   own server, once for the base lifecycle and once with `--replay --queries`.
 - Local run against the origin/main binaries: C# and Java each print
   `PASS  <command>`, replay `627 passed, 55 pending, 0 failed`, and queries
