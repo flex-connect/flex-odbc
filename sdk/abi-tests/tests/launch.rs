@@ -1009,6 +1009,7 @@ fn launch_success_leaves_no_material_file() {
     let local = tempfile::tempdir().expect("tempdir");
     let env_guard = EnvGuard::new();
     env_guard.set("LOCALAPPDATA", local.path().display().to_string());
+    env_guard.remove("FLEX_ODBC_OAUTH_CACHE_ROOT");
     let library = open_library();
 
     let handles = alloc_pair(&library);

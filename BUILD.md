@@ -380,13 +380,14 @@ never used for a TLS conformance run.
 `scripts/run-test-binaries.ps1` (the same runner CI uses) and then the harness
 matrix as separate processes, at most `-Throttle` (default 3; use 2 when lane
 runners share the machine) at a time. The runner builds one discovery pass, runs
-a parallel wave, then a serial tail one binary at a time for the
-deadline/timing-sensitive targets. Every job has a wall-clock bound: package
+one wave, then retries each failed binary once, serially; a timeout (exit `124`)
+is reported immediately and not retried. Every job gets its own temporary
+`FLEX_ODBC_OAUTH_CACHE_ROOT`. Every job has a wall-clock bound: package
 jobs 900 s and harness tiers 1200 s; `-JobTimeoutSeconds <n>` overrides both
 (`0` disables). A job past its bound is killed as a process tree and fails with
-exit `124`; failures are reported after all jobs finish. The runner itself has
-`-SelfTest` and rejects any doc test found in a selected package (the binary
-runner does not run doc tests).
+exit `124`; final failures are reported after all jobs and retries finish. The
+runner itself has `-SelfTest` and rejects any doc test found in a selected
+package (the binary runner does not run doc tests).
 
 `-BuildOnly` builds the harness, mock sidecar, and `target\debug\rust-sidecar.exe`
 and exits before the suite; `-SkipBuild` reuses existing artifacts and requires

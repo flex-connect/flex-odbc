@@ -79,6 +79,7 @@ fn install_provider(sidecar: &SidecarConfig, suffix: &str, flow: &str) {
 /// throwaway directory before and after a test.
 struct Seams {
     cache_root: Option<tempfile::TempDir>,
+    prior_cache_root: Option<std::ffi::OsString>,
 }
 
 impl Drop for Seams {
@@ -89,8 +90,14 @@ impl Drop for Seams {
         let _ = take_scripted_device_code_clock();
         clear_token_cache();
         let _dir = self.cache_root.take();
+        // Restore the runner-assigned root instead of leaking its removal.
         // SAFETY: the suite runs with `--test-threads=1`.
-        unsafe { std::env::remove_var(OAUTH_CACHE_ROOT) };
+        unsafe {
+            match self.prior_cache_root.take() {
+                Some(value) => std::env::set_var(OAUTH_CACHE_ROOT, value),
+                None => std::env::remove_var(OAUTH_CACHE_ROOT),
+            }
+        }
     }
 }
 
@@ -100,11 +107,13 @@ fn begin() -> Seams {
     let _ = take_scripted_device_code_presenter();
     let _ = take_scripted_device_code_clock();
     clear_token_cache();
+    let prior_cache_root = std::env::var_os(OAUTH_CACHE_ROOT);
     let cache_root = tempfile::tempdir().expect("a throwaway cache root");
     // SAFETY: the suite runs with `--test-threads=1`.
     unsafe { std::env::set_var(OAUTH_CACHE_ROOT, cache_root.path()) };
     Seams {
         cache_root: Some(cache_root),
+        prior_cache_root,
     }
 }
 

@@ -6,8 +6,9 @@
 #
 # -Parallel runs the package and harness test binaries through
 # scripts/run-test-binaries.ps1 (the same runner CI uses), throttled to
-# -Throttle at a time, and then the harness matrix in separate processes. This
-# script defaults to the sequential run; gate.ps1 passes -Parallel by default.
+# -Throttle at a time with a serial retry of failed binaries, and then the
+# harness matrix in separate processes. This script defaults to the sequential
+# run; gate.ps1 passes -Parallel by default.
 # The default -Throttle is 3; use 2 when lane runners share the machine. The
 # parallel mode covers the same tiers and is for local iteration.
 #
@@ -390,8 +391,8 @@ function Invoke-TestTiers {
     # One runner invocation covers the harness and the local package set. The
     # runner discovers every selected package's test binaries with a single
     # `cargo test --no-run --message-format=json` pass, so there is no separate
-    # precompile here. flex-odbc-perf stays CI-only; the serial tail and
-    # slow-first ordering live in scripts/run-test-binaries.ps1.
+    # precompile here. flex-odbc-perf stays CI-only; the single throttle-3 wave
+    # and the serial retry of failed binaries live in scripts/run-test-binaries.ps1.
     $packages = @(
         'flex-odbc',
         'flex-odbc-abi-tests',

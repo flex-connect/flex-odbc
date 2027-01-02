@@ -168,19 +168,24 @@ mod tests {
     const NOW: u64 = 1_800_000_000;
 
     /// A throwaway `FLEX_ODBC_OAUTH_CACHE_ROOT` for the real-adapter
-    /// sub-cases; it is removed on drop.
+    /// sub-cases; the prior value is restored on drop.
     #[cfg(windows)]
     struct Root {
         dir: tempfile::TempDir,
+        prior_cache_root: Option<std::ffi::OsString>,
     }
 
     #[cfg(windows)]
     impl Root {
         fn new() -> Self {
             let dir = tempfile::tempdir().expect("cache root");
+            let prior_cache_root = std::env::var_os("FLEX_ODBC_OAUTH_CACHE_ROOT");
             // SAFETY: the crate's tests run with `--test-threads=1`.
             unsafe { std::env::set_var("FLEX_ODBC_OAUTH_CACHE_ROOT", dir.path()) };
-            Self { dir }
+            Self {
+                dir,
+                prior_cache_root,
+            }
         }
 
         fn path(&self) -> &std::path::Path {
@@ -192,7 +197,12 @@ mod tests {
     impl Drop for Root {
         fn drop(&mut self) {
             // SAFETY: as in `Root::new`.
-            unsafe { std::env::remove_var("FLEX_ODBC_OAUTH_CACHE_ROOT") };
+            unsafe {
+                match self.prior_cache_root.take() {
+                    Some(value) => std::env::set_var("FLEX_ODBC_OAUTH_CACHE_ROOT", value),
+                    None => std::env::remove_var("FLEX_ODBC_OAUTH_CACHE_ROOT"),
+                }
+            }
         }
     }
 
