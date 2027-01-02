@@ -3448,6 +3448,9 @@ function Invoke-ToolingSelfTests {
         $expectedMailbox = [System.IO.Path]::GetFullPath((Join-Path $mailboxTemp 'tasks\task-x\msgs'))
         Assert-TlEqual ([System.IO.Path]::GetFullPath((Get-TaskMailboxDirectory 'task-x'))) $expectedMailbox 'mailbox-folder' 'Get-TaskMailboxDirectory returns the per-task msgs folder'
         Assert-TlEqual (Get-TaskMailboxDirectory '') '' 'mailbox-folder' 'an empty task id has no mailbox folder'
+        foreach ($dotId in @('.', '..', '...')) {
+            Assert-TlEqual (Get-TaskMailboxDirectory $dotId) '' 'mailbox-folder' ("the all-dots task id '$dotId' has no mailbox folder")
+        }
         $safeMailbox = [System.IO.Path]::GetFullPath((Join-Path $mailboxTemp ('tasks\' + (Get-SafeTaskLogId 'fix/a b') + '\msgs')))
         Assert-TlEqual ([System.IO.Path]::GetFullPath((Get-TaskMailboxDirectory 'fix/a b'))) $safeMailbox 'mailbox-folder' 'a task id is sanitized like Get-SafeTaskLogId'
         $initPath = Initialize-TaskMailbox 'task-x'
@@ -3460,6 +3463,10 @@ function Invoke-ToolingSelfTests {
         Clear-TaskMailbox 'task-x'
         Assert-TlTrue (-not (Test-Path -LiteralPath (Join-Path $mailboxTemp 'tasks\task-x'))) 'mailbox-folder' 'Clear-TaskMailbox removes the per-task folder'
         Assert-TlTrue (Test-Path -LiteralPath $mailboxTemp) 'mailbox-folder' 'Clear-TaskMailbox leaves the queue directory intact'
+        Set-Content -LiteralPath $script:QueuePath -Value '{}' -Encoding utf8
+        Clear-TaskMailbox '..'
+        Assert-TlTrue (Test-Path -LiteralPath $mailboxTemp) 'mailbox-folder' "Clear-TaskMailbox '..' leaves the queue directory intact"
+        Assert-TlTrue (Test-Path -LiteralPath $script:QueuePath) 'mailbox-folder' "Clear-TaskMailbox '..' leaves the queue file intact"
     } finally {
         $script:QueuePath = $savedMailboxQueuePath
         Remove-Item -LiteralPath $mailboxTemp -Recurse -Force -ErrorAction SilentlyContinue
@@ -4303,6 +4310,18 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ($mailboxRepairBrief -match '(?i)\bFFI\b') 'mailbox-brief' 'the repair brief excludes FFI code from self-fix'
     Assert-TlTrue ($mailboxRepairBrief -match '(?i)\bwire\b') 'mailbox-brief' 'the repair brief excludes wire code from self-fix'
     Assert-TlTrue ($mailboxRepairBrief -match '(?i)3[- ]round') 'mailbox-brief' 'the repair brief keeps the 3-round limit'
+    $mailboxRecoveryBrief = Build-ArchitectRecoveryBrief $briefTask ''
+    Assert-TlTrue ($mailboxRecoveryBrief -match 'tasks[\\/][^\\/\s''"]+[\\/]msgs') 'mailbox-brief' 'the recovery brief names the per-task mailbox folder'
+    foreach ($field in @('from', 'to', 'type')) {
+        Assert-TlTrue ($mailboxRecoveryBrief -match ('\b' + $field + '\b')) 'mailbox-brief' ("the recovery brief names the message field $field")
+    }
+    Assert-TlTrue ($mailboxRecoveryBrief -match '(?i)3[- ]round') 'mailbox-brief' 'the recovery brief keeps the 3-round limit'
+    $mailboxConflictBrief = Build-ArchitectConflictRepairBrief $briefTask '77' @('sdk/src/lib.rs') 'abc1234' '' $false
+    Assert-TlTrue ($mailboxConflictBrief -match 'tasks[\\/][^\\/\s''"]+[\\/]msgs') 'mailbox-brief' 'the conflict repair brief names the per-task mailbox folder'
+    foreach ($field in @('from', 'to', 'type')) {
+        Assert-TlTrue ($mailboxConflictBrief -match ('\b' + $field + '\b')) 'mailbox-brief' ("the conflict repair brief names the message field $field")
+    }
+    Assert-TlTrue ($mailboxConflictBrief -match '(?i)3[- ]round') 'mailbox-brief' 'the conflict repair brief keeps the 3-round limit'
     Write-Host 'PASS mailbox-brief'
 
     # --- mailbox-docs ------------------------------------------------------

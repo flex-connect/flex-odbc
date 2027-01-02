@@ -66,8 +66,9 @@ updated: 2027-01-02
   `scripts/queue-runner/queue-store.ps1`; the runner creates the folder at
   claim (`scripts/queue-runner.ps1`) and removes it at done
   (`scripts/queue-runner/delivery.ps1`). Added the mailbox instructions and
-  the reviewer-fix ownership rule to `Build-ArchitectBrief` and
-  `Build-ArchitectRepairBrief` in `scripts/queue-runner/briefs.ps1` and to
+  the reviewer-fix ownership rule to `Build-ArchitectBrief`,
+  `Build-ArchitectRepairBrief`, `Build-ArchitectRecoveryBrief`, and
+  `Build-ArchitectConflictRepairBrief` in `scripts/queue-runner/briefs.ps1` and to
   the Tester, Coder, and Reviewer brief templates. Added selftests
   `mailbox-folder`, `mailbox-brief`, and `mailbox-docs` in
   `scripts/queue-runner/selftest.ps1`; the D3 gate is green. The selftests
