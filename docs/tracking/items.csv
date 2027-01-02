@@ -1,5 +1,6 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
 WFL116-backlog-dashboard-category-id-scan,issue,open,workflow,low,S,2027-01-01,backlog dashboard scan does not recognize category-code item IDs,,,,2027-01-01
+WFL117-coder-tester-reviewer-mailbox,issue,open,workflow,low,M,2027-01-01,"coder, tester, and reviewer exchange messages through the architect's context; use a file-based per-task mailbox instead",,,,2027-01-01
 ARC037-odbc-function-five-layer-edits,grooming,deferred,architecture,medium,L,2026-12-27,each ODBC function forces edits across five layers and three languages,,,PT-22,2026-12-31
 TST019-process-global-test-state,grooming,deferred,testing,medium,M,2026-12-27,"process-global test state forces single-threaded, flaky tests",,,PT-30,2026-12-31
 WFL102-token-opt-per-invocation-reasoning,def,deferred,workflow,low,S,2026-12-26,`CLAUDE_CODE_DISABLE_THINKING=1` trial on the `triage`/`pr-followup` labels waits for per-model usage data and preset verification,,,,2026-12-27

@@ -1,0 +1,42 @@
+---
+id: WFL117-coder-tester-reviewer-mailbox
+kind: issue
+state: open
+status_text: open (2027-01-01)
+title: coder, tester, and reviewer exchange messages through the architect's context; use a file-based per-task mailbox instead
+date: 2027-01-01
+track: workflow
+priority: low
+effort: M
+rationale: tester-coder and coder-reviewer messages are pasted through the architect, whose long-lived context is resent every turn and used ~69% of prompt tokens on Dec 28-31.
+evidence: `docs/developer/ai-assisted-development.md:416-421`, `.claude/agents/task-architect.md:152-155`, `.claude/agents/task-coder.md:28-33`, `.claude/agents/task-tester.md:30-34`, `.claude/agents/task-reviewer.md:68-70`, `scripts/queue-runner/briefs.ps1:83-84`, `docs/developer/agent-briefs.md:26`, `docs/developer/agent-briefs.md:51-53`, `docs/archive/agent-changes/token-opt-followup.md:126-137`
+action: define a per-task mailbox folder and message file format; update the architect, coder, tester, and reviewer agent docs and briefs; have the runner create and clean the folder; measure architect prompt tokens per task before and after from usage-model logs.
+summary: define a per-task mailbox folder and structured message files so tester-coder and coder-reviewer exchanges are not pasted through the architect; keep the architect checkpoint, fixture-revision rules, and 3-round limit; measure architect prompt tokens before and after.
+source: operator note (2027-01-01)
+updated: 2027-01-01
+---
+
+- Function: workflow
+- Found by: operator, after the WFL104 token-opt usage analysis (question 9)
+- Observed: in the queue workflow, tester↔coder (spec-defect revision loop,
+  `docs/developer/ai-assisted-development.md:416-421`) and coder↔reviewer
+  (findings and fixes) messages are relayed by `task-architect`. Claude Code
+  subagents cannot message each other directly, so each exchange is pasted
+  through the architect's context. On 2027-01-01, the WFL104 analysis found
+  the main agent (architect) uses ~69% of prompt tokens (Dec 28-31), mostly
+  because its long-lived, growing context is resent on every turn.
+- Expected: subagents write messages to a per-task mailbox folder (for
+  example `.local/queue/tasks/<id>/msgs/`, or inside the planned per-task
+  state folder) as small structured files (`from`, `to`, `type`:
+  `spec-defect` | `revision` | `finding` | `fix`, refs to `file:line` and
+  commit). The architect passes only file paths and decisions, not full
+  text. The architect keeps its checkpoint role: fixture revisions still
+  need tester ownership, a new fixture commit, the `fixture-committed`
+  checkpoint, and a `Fixture-Revision` trailer. The 3-round limit stays.
+- Needed: define the message file format and folder; update the
+  `task-architect`, `task-coder`, `task-tester`, and `task-reviewer` agent
+  docs and the briefs; have the runner create and clean the folder; measure
+  the architect's prompt tokens per task before and after, using
+  `usage-model` logs.
+- Non-goal: true peer-to-peer messaging (the Claude Code experimental agent
+  teams mode), because it would bypass the architect checkpoint.
