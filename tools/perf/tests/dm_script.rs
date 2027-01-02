@@ -526,6 +526,59 @@ fn perf_script_cargo_locked() {
 }
 
 #[test]
+fn perf_script_prebuilt_missing() {
+    // A set CARGO_BIN_EXE_flex-odbc-perf that names a missing file is a
+    // failure naming the path, not a silent cargo fallback, with no report.
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let (stub_bin, args_file) = stub_cargo(directory.path());
+    let path = path_with_stub(&stub_bin);
+    let missing = directory.path().join("missing-perf.exe");
+    let out = directory.path().join("prebuilt-missing.json");
+    let output = run_with_env(
+        &[
+            "-Target",
+            "mock",
+            "-Iterations",
+            "1",
+            "-Warmup",
+            "0",
+            "-ScanRows",
+            "200",
+            "-SkipLob",
+            "-Out",
+            &out.display().to_string(),
+        ],
+        &[
+            ("PATH", Some(path.as_str())),
+            (
+                "CARGO_BIN_EXE_flex-odbc-perf",
+                Some(&missing.display().to_string()),
+            ),
+        ],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stderr {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty(), "stdout is empty");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&missing.display().to_string()),
+        "stderr {stderr:?} names the missing path"
+    );
+    assert!(
+        !out.exists(),
+        "no report is written for a missing prebuilt path"
+    );
+    assert!(
+        !args_file.exists(),
+        "a missing prebuilt path does not fall back to cargo"
+    );
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn perf_script_profile() {
     let directory = tempfile::tempdir().expect("a temporary directory");

@@ -1,5 +1,4 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
-WFL116-backlog-dashboard-category-id-scan,issue,open,workflow,low,S,2027-01-01,backlog dashboard scan does not recognize category-code item IDs,,,,2027-01-01
 ARC037-odbc-function-five-layer-edits,grooming,deferred,architecture,medium,L,2026-12-27,each ODBC function forces edits across five layers and three languages,,,PT-22,2026-12-31
 TST019-process-global-test-state,grooming,deferred,testing,medium,M,2026-12-27,"process-global test state forces single-threaded, flaky tests",,,PT-30,2026-12-31
 CI001-ci-docs-only-rust-read,issue,resolved,ci,high,M,2026-12-31,ci.yml docs-only classification ignores Rust-read docs,,#1187,,2026-12-31
@@ -24,6 +23,7 @@ WFL050-fixture-freeze-main-delivery,grooming,resolved,workflow,high,L,2026-12-27
 WFL051-one-function-per-pr-bundles,grooming,resolved,workflow,high,L,2026-12-27,"""one ODBC function per PR"" is the rule, but recent PRs are large bundles",,#1118,PT-21,2026-12-31
 WFL052-lint-guardrails-crate-opt-in,grooming,resolved,workflow,high,M,2026-12-27,"lint guardrails are narrow, and 6 of 11 crates do not opt in",,#1120,PT-20,2026-12-31
 CI025-perf-benchmark-tests-speedup,issue,resolved,ci,medium,M,2027-01-01,Perf benchmark tests take 204-236 s; shrink test datasets and iterations,,#1229,,2027-01-01
+CI026-ci-speedup-step1,issue,resolved,ci,medium,M,2027-01-01,CI speedup step 1: reuse the release perf artifact and merge debug Rust builds,,#1237,,2027-01-02
 DOC106-tracking-id-convention,issue,resolved,docs,medium,L,2027-01-01,tracking item and audit finding IDs use category codes with a slug,,"#1225, #1226, #1227",,2027-01-01
 WFL044-second-family-reviewer,issue,resolved,workflow,medium,M,2027-01-01,"second-family cold-read reviewer proposal (new agent, task-architect wiring, risky-diff hook)",,#1224,,2027-01-01
 CI004-gate-missing-fixture-freeze-check,issue,resolved,ci,medium,S,2026-12-31,gate.ps1 never runs check-fixture-freeze.ps1,CI1,#1187,,2026-12-31
@@ -95,6 +95,7 @@ WIR004-sdk-one-data-request-busy,issue,resolved,wire,medium,M,2026-12-27,C#/Java
 WIR010-live-cursors-field-collision,issue,resolved,wire,medium,M,2026-12-27,ADR 0041 proposed `supports_live_cursors = 19/26` collides with `supports_browse_connect = 19/26`,,#1125,PT-31,2026-12-31
 CI024-perf-ci-stage2-compare-enforce,def,resolved,ci,medium,M,2026-12-24,CI perf job Stage 2 compare/enforce landed; Stage 3 required-check promotion remains,,,,2026-12-31
 DOC105-test-specs-refs,issue,resolved,docs,low,M,2027-01-01,docs/test-specs stale path references updated to the current docs layout,,#1223,,2027-01-01
+WFL116-backlog-dashboard-category-id-scan,issue,resolved,workflow,low,S,2027-01-01,backlog dashboard scan does not recognize category-code item IDs,,#1233,,2027-01-02
 WFL117-coder-tester-reviewer-mailbox,issue,resolved,workflow,low,M,2027-01-01,"coder, tester, and reviewer exchange messages through the architect's context; use a file-based per-task mailbox instead",,#1236,,2027-01-02
 CI006-launch-dacl-block-duplicated,issue,resolved,ci,low,S,2026-12-31,Launch-directory DACL block duplicated in two jobs,,#1188,,2026-12-31
 CI007-ci-cargo-cache-duplication,issue,resolved,ci,low,M,2026-12-31,Cargo cache restore duplicated 7x; Install Rust 10x,CI6,#1188,,2026-12-31

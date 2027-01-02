@@ -348,7 +348,12 @@ function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '
         }
 
         while (-not $proc.HasExited) {
-            Start-Sleep -Seconds 10
+            # Wake as soon as the child exits, up to the same 10 s poll bound.
+            try {
+                [void]$proc.WaitForExit(10000)
+            } catch {
+                Start-Sleep -Seconds 10
+            }
             $now = [DateTime]::UtcNow
             if (($now - $started).TotalMinutes -ge $TimeoutMinutes) {
                 $timedOut = $true

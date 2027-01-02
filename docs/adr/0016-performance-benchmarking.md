@@ -10,7 +10,8 @@
 - **Amends:** §4, §5, and §8 amended in place by owner decision 2026-12-24
   ([grill notes](grill-notes/0016-performance-benchmarking-grill-notes.md)); §1 and §6
   amended in place by owner decision 2026-12-29 (TST006); §5 and §8 amended in
-  place by owner decision 2026-12-31 (Stage 3 promotion)
+  place by owner decision 2026-12-31 (Stage 3 promotion); §5 runtime note added
+  2027-01-01 (CI speedup step 1)
 - **Wire impact:** none. The benchmark is a test tool. The mock's bench mode
   is a test-only process mode (an environment variable), not a protocol
   change.
@@ -222,6 +223,17 @@ counts, and p95 semantics; the mock warm-up child also runs `--iterations 1
 toolchain so jobs that do not install `rustfmt`/`clippy` skip rustup's lazy
 component download from `rust-toolchain.toml`. The recorded workload, sample
 counts, and the 200% tolerance are unchanged; no baseline refresh is needed.
+
+Runtime reduction (2027-01-01, CI speedup step 1): Build (release) builds the
+benchmark tool with `cargo build --release --locked -p flex-odbc-perf` and
+uploads it as the `flex-odbc-perf-release` artifact; the `perf` job downloads
+that artifact and sets the job-level `CARGO_BIN_EXE_flex-odbc-perf` instead of
+restoring a release target cargo cache or rebuilding the tool, while keeping
+`Install Rust` for the `rustc -vV` machine-tag key. `scripts/perf.ps1` fails
+fast (exit 1 naming the path) when that variable is set to a missing file.
+Build (release) also calls `build-sdk.ps1 -SkipSample` because Build (debug)
+already stages `rust-sidecar.exe`. The workload, phase names, baselines, and
+the 200% tolerance are unchanged.
 
 Single-phase retry (2026-12-24): when a matched comparison reports a regressed
 phase, the tool re-runs only that phase on a fresh connection before failing —

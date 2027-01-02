@@ -26,7 +26,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-_DEF_ID_RE = re.compile(r"DEF-\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*")
+_DEF_ID_RE = re.compile(
+    r"(?:(?:ARC|DOC|CI|CMP|CON|DP|FFI|MEM|PRF|SEC|TST|WIR|WFL)\d{3}"
+    r"|DEF-\d{4}-\d{2}-\d{2})-[a-z0-9]+(?:-[a-z0-9]+)*"
+)
 
 # Generic words that do not identify a task on their own. A candidate match
 # requires every remaining token of the task id to appear in the DEF id.
@@ -182,6 +185,7 @@ def _parse_tracking_item(path: Path) -> dict | None:
         "state": state,
         "raw_state": frontmatter.get("state", ""),
         "title": frontmatter.get("title", ""),
+        "date": frontmatter.get("date", ""),
         "fields": fields,
         "body": body,
         "path": path,
@@ -213,6 +217,7 @@ def load_deferred(root: Path) -> dict:
             "id": item["id"],
             "title": item["title"],
             "state": item["state"],
+            "date": item["date"],
             "fields": item["fields"],
         }
         for item in all_items
@@ -441,8 +446,10 @@ def load_issues(root: Path) -> tuple[list, str | None]:
         return [], str(exc)[:200]
 
 
-def _age_days(def_id: str, now: dt.datetime) -> float | None:
-    match = re.match(r"DEF-(\d{4})-(\d{2})-(\d{2})-", def_id)
+def _age_days(date_text: str, now: dt.datetime) -> float | None:
+    if not date_text:
+        return None
+    match = re.match(r"(\d{4})-(\d{2})-(\d{2})", str(date_text).strip())
     if not match:
         return None
     try:
@@ -685,7 +692,7 @@ def scan_backlog(
                 "title": item["title"],
                 "state": item["state"],
                 "link_state": item["link_state"],
-                "age_days": _age_days(item["id"], now),
+                "age_days": _age_days(item.get("date"), now),
                 "linked_tasks": item.get("linked_tasks") or [],
             }
             for item in items
@@ -742,76 +749,78 @@ def run_self_tests() -> int:
             "updated_at": "2026-12-21T00:00:00Z",
             "tasks": [
                 {"id": "open-task", "title": "Open task", "status": "pending",
-                 "goal": "Fix DEF-2026-12-01-alpha-issue"},
+                 "goal": "Fix CMP001-alpha-issue"},
                 {"id": "done-task", "title": "Done task", "status": "done",
-                 "goal": "Fix DEF-2026-12-01-beta-issue"},
+                 "goal": "Fix CMP002-beta-issue"},
                 {"id": "field-task", "title": "Field task", "status": "claimed",
                  "goal": "Unrelated goal"},
                 {"id": "candidate-task", "title": "Candidate task", "status": "pending",
                  "goal": "Unrelated goal"},
                 {"id": "closes-task", "title": "Closes task", "status": "pending",
-                 "goal": "Unrelated goal", "closes": ["DEF-2026-12-01-eta-issue"]},
+                 "goal": "Unrelated goal", "closes": ["CMP008-eta-issue"]},
+                {"id": "resolved-ref-task", "title": "Resolved ref task", "status": "pending",
+                 "goal": "Follow up CMP006-zeta-issue"},
             ],
         }
         (queue_dir / "tasks.json").write_text(json.dumps(tasks), encoding="utf-8")
         write_item(
-            "DEF-2026-12-01-alpha-issue", "open", "open", "Alpha",
+            "CMP001-alpha-issue", "open", "open", "Alpha",
             [
                 "- Function: SQLAlpha",
-                "- Detail: `docs/tracking/archive.md#def-2026-12-01-alpha-issue`",
+                "- Detail: `docs/tracking/archive.md#cmp001-alpha-issue`",
             ],
         )
         write_item(
-            "DEF-2026-12-01-beta-issue", "open", "open", "Beta",
+            "CMP002-beta-issue", "open", "open", "Beta",
             [
                 "- Function: SQLBeta",
-                "- Detail: `docs/tracking/archive.md#def-2026-12-01-beta-issue--beta--open`",
+                "- Detail: `docs/tracking/archive.md#cmp002-beta-issue--beta--open`",
             ],
         )
         write_item(
-            "DEF-2026-12-01-gamma-issue", "open", "open", "Gamma",
+            "CMP003-gamma-issue", "open", "open", "Gamma",
             ["- Function: SQLGamma", "- Task: field-task"],
         )
         write_item(
-            "DEF-2026-12-01-delta-issue", "open", "open", "Delta",
+            "CMP004-delta-issue", "open", "open", "Delta",
             [
                 "- Function: SQLDelta",
                 "- Task: ghost-task",
-                "- Detail: `docs/tracking/archive-2025-01.md#def-2026-12-01-delta-issue`",
+                "- Detail: `docs/tracking/archive-2025-01.md#cmp004-delta-issue`",
             ],
         )
         write_item(
-            "DEF-2026-12-01-epsilon-issue", "open", "open", "Epsilon",
+            "CMP005-epsilon-issue", "open", "open", "Epsilon",
             [
                 "- Function: SQLEpsilon",
-                "- Detail: `docs/tracking/archive.md#def-2026-12-01-epsilon-issue`",
+                "- Detail: `docs/tracking/archive.md#cmp005-epsilon-issue`",
             ],
         )
         write_item(
-            "DEF-2026-12-01-zeta-issue", "resolved", "resolved (2026-12-02)", "Zeta",
+            "CMP006-zeta-issue", "resolved", "resolved (2026-12-02)", "Zeta",
             ["- Function: SQLZeta"],
         )
         write_item(
-            "DEF-2026-12-01-candidate-task", "open", "open", "Candidate",
+            "CMP007-candidate-task", "open", "open", "Candidate",
             ["- Function: SQLCandidate"],
         )
         write_item(
-            "DEF-2026-12-01-eta-issue", "open", "open", "Eta",
+            "CMP008-eta-issue", "open", "open", "Eta",
             ["- Function: SQLEta"],
         )
         write_item(
-            "DEF-2026-12-01-orphan-issue", "open", "open", "Orphan",
+            "CMP009-orphan-issue", "open", "open", "Orphan",
             ["- Function: SQLOrphan"],
         )
         (root / "docs" / "tracking" / "archive.md").write_text(
-            "### DEF-2026-12-01-alpha-issue — Alpha — open\n"
-            "### DEF-2026-12-01-beta-issue — Beta — open\n"
-            "### DEF-2026-12-01-gamma-issue — Gamma — open\n"
-            "### DEF-2026-12-01-delta-issue — Delta — open\n"
-            "### DEF-2026-12-01-zeta-issue — Zeta — resolved (2026-12-02)\n"
-            "### DEF-2026-12-01-candidate-task — Candidate — open\n"
-            "### DEF-2026-12-01-eta-issue — Eta — open\n"
-            "### DEF-2026-12-01-orphan-issue — Orphan — open\n",
+            "### CMP001-alpha-issue — Alpha — open\n"
+            "### CMP002-beta-issue — Beta — open\n"
+            "### CMP003-gamma-issue — Gamma — open\n"
+            "### CMP004-delta-issue — Delta — open\n"
+            "### CMP006-zeta-issue — Zeta — resolved (2026-12-02)\n"
+            "### CMP007-candidate-task — Candidate — open\n"
+            "### CMP008-eta-issue — Eta — open\n"
+            "### CMP009-orphan-issue — Orphan — open\n",
             encoding="utf-8",
         )
         report = scan_backlog(
@@ -830,6 +839,7 @@ def run_self_tests() -> int:
             kinds == [
                 "candidate-link",
                 "missing-task",
+                "open-task-resolved-def",
                 "stale-def",
                 "stale-detail-anchor",
                 "stale-detail-anchor",
@@ -837,34 +847,65 @@ def run_self_tests() -> int:
             ],
             str(kinds),
         )
+        resolved_def_ids = sorted(
+            f["id"] for f in report["findings"] if f["kind"] == "open-task-resolved-def"
+        )
+        check(
+            "open task resolved def id",
+            resolved_def_ids == ["CMP006-zeta-issue"],
+            str(resolved_def_ids),
+        )
         stale_detail_ids = sorted(
             f["id"] for f in report["findings"] if f["kind"] == "stale-detail-anchor"
         )
         check(
             "stale detail anchor ids",
             stale_detail_ids == [
-                "DEF-2026-12-01-beta-issue",
-                "DEF-2026-12-01-delta-issue",
-                "DEF-2026-12-01-epsilon-issue",
+                "CMP002-beta-issue",
+                "CMP004-delta-issue",
+                "CMP005-epsilon-issue",
             ],
             str(stale_detail_ids),
         )
+        alpha_report = next(
+            (item for item in report["items"] if item["id"] == "CMP001-alpha-issue"),
+            None,
+        )
+        check(
+            "age_days from frontmatter date",
+            alpha_report is not None
+            and isinstance(alpha_report.get("age_days"), (int, float))
+            and alpha_report["age_days"] > 0,
+            str(alpha_report),
+        )
+        check(
+            "age_days parses date string",
+            _age_days(
+                "2026-12-01",
+                dt.datetime(2026, 12, 11, tzinfo=dt.timezone.utc),
+            )
+            == 10.0,
+            str(_age_days(
+                "2026-12-01",
+                dt.datetime(2026, 12, 11, tzinfo=dt.timezone.utc),
+            )),
+        )
         deferred = load_deferred(root)
         alpha = next(
-            (item for item in deferred["items"] if item["id"] == "DEF-2026-12-01-alpha-issue"),
+            (item for item in deferred["items"] if item["id"] == "CMP001-alpha-issue"),
             None,
         )
         check(
             "alpha detail resolves in memory",
             alpha is not None
             and alpha["fields"].get("detail")
-            == "docs/tracking/archive.md#def-2026-12-01-alpha-issue--alpha--open",
+            == "docs/tracking/archive.md#cmp001-alpha-issue--alpha--open",
             str(alpha),
         )
-        written_item = (items_dir / "DEF-2026-12-01-alpha-issue.md").read_text(encoding="utf-8")
+        written_item = (items_dir / "CMP001-alpha-issue.md").read_text(encoding="utf-8")
         check(
             "alpha written anchor stays id-only",
-            "- Detail: `docs/tracking/archive.md#def-2026-12-01-alpha-issue`"
+            "- Detail: `docs/tracking/archive.md#cmp001-alpha-issue`"
             in written_item,
         )
         check("scan report written", (queue_dir / "backlog-scan.json").exists())

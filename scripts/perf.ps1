@@ -46,6 +46,8 @@
     including `Release` and the empty string) is a usage error. The prebuilt
     `CARGO_BIN_EXE_flex-odbc-perf` binary runs directly for either profile and
     reports its own cfg, and the default `-Out` does not change with `-Profile`.
+    When `CARGO_BIN_EXE_flex-odbc-perf` is set to a path that does not exist,
+    the script exits 1 naming the path instead of falling back to cargo.
 
     The privileged HKLM/HKCU registration, its cleanup, and the survivor check
     live in `scripts/dm-provisioning.ps1`, shared with `scripts/test-dm.ps1`.
@@ -279,10 +281,16 @@ try {
         $provisionState = New-PerfProvisioning -Dll $Dll -DriverName $DriverName -Dsn $Dsn
     }
     # Cargo sets CARGO_BIN_EXE_flex-odbc-perf for an integration test to the
-    # binary it already built. Running that binary directly keeps the test from
-    # re-entering cargo, which rebuilds the library for the non-test profile.
+    # binary it already built, and CI points it at the downloaded release
+    # artifact. Running that binary directly keeps the test from re-entering
+    # cargo, which rebuilds the library for the non-test profile. A set
+    # variable naming a missing file fails fast instead of silently falling
+    # back to a rebuild.
     $prebuilt = ${env:CARGO_BIN_EXE_flex-odbc-perf}
-    if ($prebuilt -and (Test-Path -LiteralPath $prebuilt)) {
+    if ($prebuilt) {
+        if (-not (Test-Path -LiteralPath $prebuilt -PathType Leaf)) {
+            throw "CARGO_BIN_EXE_flex-odbc-perf does not name an existing file: $prebuilt"
+        }
         & $prebuilt @toolArguments
     }
     elseif ($Profile -ceq "release") {

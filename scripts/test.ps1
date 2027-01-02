@@ -14,10 +14,12 @@
 # `--sidecar` value survives any workspace path under every host native
 # argument-passing mode.
 #
-# -BuildOnly runs the build and build-phase checks, then exits 0 before the
-# suite. -SkipBuild skips the build and its build-phase checks and uses the
-# existing artifacts. The two switches conflict. gate.ps1 runs -BuildOnly
-# concurrently with its docs checks so the suite runs without that contention.
+# -BuildOnly runs the build (including target\debug\rust-sidecar.exe) and
+# build-phase checks, then exits 0 before the suite. -SkipBuild skips the
+# build and its build-phase checks, uses the existing artifacts, and requires
+# target\debug\rust-sidecar.exe to exist. The two switches conflict. gate.ps1
+# runs -BuildOnly concurrently with its docs checks so the suite runs without
+# that contention.
 param(
     [switch]$Parallel,
     [int]$Throttle = 4,
@@ -31,10 +33,12 @@ param(
     [string[]]$Case = @(),
     # Acceptance self-test for the per-job timeout (no build, no network).
     [switch]$SelfTestJobTimeout,
-    # Run the build and build-phase checks, then exit 0 before the test suite.
+    # Run the build (including target\debug\rust-sidecar.exe) and build-phase
+    # checks, then exit 0 before the test suite.
     [switch]$BuildOnly,
     # Use artifacts from an earlier build: skip the build and its build-phase
-    # checks. Conflicts with -BuildOnly.
+    # checks and require target\debug\rust-sidecar.exe. Conflicts with
+    # -BuildOnly.
     [switch]$SkipBuild
 )
 
@@ -589,6 +593,7 @@ try {
         # `cargo run`, so the `--sidecar` value reaches it CRT-escaped.
         $TestDll = Join-Path $RepoRoot "target\test-dll\debug\flex_odbc.dll"
         $Harness = Join-Path $RepoRoot "target\debug\flex-odbc-test-harness.exe"
+        $Sidecar = Join-Path $RepoRoot "target\debug\rust-sidecar.exe"
         if ($SkipBuild) {
             Write-Host "Skipping the build (-SkipBuild); using existing build artifacts..." -ForegroundColor Cyan
             if (-not (Test-Path $TestDll)) {
@@ -596,6 +601,9 @@ try {
             }
             if (-not (Test-Path $Harness)) {
                 throw "flex-odbc-test-harness.exe was not produced by the build."
+            }
+            if (-not (Test-Path $Sidecar)) {
+                throw "rust-sidecar.exe was not produced by the build."
             }
         } else {
             Write-Host "Building the driver..." -ForegroundColor Cyan
@@ -622,15 +630,20 @@ try {
                 throw "cargo build --release -p flex-odbc-setup failed with exit code $LASTEXITCODE"
             }
 
-            # Build the harness CLI and the mock-sidecar binary. The ABI tests locate
-            # the mock in the target directory rather than through Cargo.
-            Write-Host "Building the harness and mock sidecar..." -ForegroundColor Cyan
-            cargo build -q -p flex-odbc-test-harness
+            # Build the harness CLI and mock-sidecar binary, and the Rust sample
+            # sidecar, in one invocation so they share one feature union and the
+            # shared dependencies compile once. The ABI tests locate the mock in
+            # the target directory rather than through Cargo.
+            Write-Host "Building the harness, mock sidecar, and Rust sample sidecar..." -ForegroundColor Cyan
+            cargo build -q -p flex-odbc-test-harness -p flex-odbc-rust-sample
             if ($LASTEXITCODE -ne 0) {
-                throw "cargo build -p flex-odbc-test-harness failed with exit code $LASTEXITCODE"
+                throw "cargo build -p flex-odbc-test-harness -p flex-odbc-rust-sample failed with exit code $LASTEXITCODE"
             }
             if (-not (Test-Path $Harness)) {
                 throw "flex-odbc-test-harness.exe was not produced by the build."
+            }
+            if (-not (Test-Path $Sidecar)) {
+                throw "rust-sidecar.exe was not produced by the build."
             }
 
             # Lock the sample-conformance `--sidecar` quoting against a workspace
@@ -685,6 +698,7 @@ try {
             throw "flex_odbc.dll was not produced by the build."
         }
         $buildTimer.Stop()
+        Complete-Stage 'build' $buildTimer
         if ($BuildOnly) {
             Write-Host "Build-only phase complete." -ForegroundColor Green
             return
@@ -767,20 +781,8 @@ try {
         }
         Complete-Stage 'export-check' $exportTimer
 
-        # The sample is compiled first and driven as an external process: the
-        # sample crate must not depend on the harness.
-        $buildTimer.Start()
-        Write-Host "Building the Rust sample sidecar..." -ForegroundColor Cyan
-        cargo build -q -p flex-odbc-rust-sample
-        if ($LASTEXITCODE -ne 0) {
-            throw "cargo build -p flex-odbc-rust-sample failed with exit code $LASTEXITCODE"
-        }
-        $Sidecar = Join-Path $RepoRoot "target\debug\rust-sidecar.exe"
-        if (-not (Test-Path $Sidecar)) {
-            throw "rust-sidecar.exe was not produced by the build."
-        }
-        Complete-Stage 'build' $buildTimer
-
+        # The Rust sample is driven as an external process: the sample crate
+        # must not depend on the harness.
         $replayTimer = [System.Diagnostics.Stopwatch]::StartNew()
         if (-not $Parallel) {
             Write-Host "Running the harness against the Rust sample..." -ForegroundColor Cyan
