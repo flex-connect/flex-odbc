@@ -7743,7 +7743,7 @@ function Invoke-SplitSelfTests {
                     if ($proc.HasExited) { throw "child pwsh exited before writing readiness file" }
                     if ($readyTimer.ElapsedMilliseconds -ge 60000) {
                         try { $proc.Kill($true) } catch { try { $proc.Kill() } catch { } }
-                        try { [void]$proc.WaitForExit(5000) } catch { }
+                        try { if (-not $proc.WaitForExit(5000)) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } } catch { }
                         throw "child pwsh did not become ready after 60000 ms"
                     }
                     Start-Sleep -Milliseconds 25
@@ -7753,7 +7753,7 @@ function Invoke-SplitSelfTests {
             while (-not $proc.WaitForExit(50)) {
                 if ($timer.ElapsedMilliseconds -ge $TimeoutMs) {
                     try { $proc.Kill($true) } catch { try { $proc.Kill() } catch { } }
-                    try { [void]$proc.WaitForExit(5000) } catch { }
+                    try { if (-not $proc.WaitForExit(5000)) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } } catch { }
                     throw "child pwsh timed out after $TimeoutMs ms"
                 }
             }

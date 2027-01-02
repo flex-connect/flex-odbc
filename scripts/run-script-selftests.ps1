@@ -324,7 +324,9 @@ function Complete-SelfTestProcess {
                 }
             } elseif ($jobMissing) {
                 # Without a job object, fall back to Kill($true) at completion.
-                try { $State.Process.Kill($true) } catch { }
+                try { $State.Process.Kill($true) } catch {
+                    try { Stop-Process -Id $State.Process.Id -Force -ErrorAction SilentlyContinue } catch { }
+                }
             }
         } catch { }
     }
@@ -526,7 +528,8 @@ function Invoke-ScriptSelfTestsMain {
     } else {
         $logDirectory = New-UniqueLogDirectory -BaseRoot (Join-Path $RepositoryRoot '.local\script-selftest-logs')
     }
-    Write-Host ("Running {0} script self-test job(s), throttle {1}; logs under {2}" -f $jobs.Count, $RequestedThrottle, $logDirectory) -ForegroundColor Cyan
+    $modeLabel = if ($OnlyQueueRunner) { 'queue-runner' } elseif ($OnlyScripts) { 'script' } else { 'script and queue-runner' }
+    Write-Host ("Running {0} {1} self-test job(s), throttle {2}; logs under {3}" -f $jobs.Count, $modeLabel, $RequestedThrottle, $logDirectory) -ForegroundColor Cyan
     $results = @(Invoke-SelfTestWave -Jobs @($jobs) -Throttle $RequestedThrottle -LogDirectory $logDirectory `
             -TimeoutSeconds $RequestedTimeoutSeconds)
     $allResults = @($earlyFailures) + @($results)
@@ -688,10 +691,10 @@ Start-Sleep -Seconds 30
         Set-Content -LiteralPath $timeoutScript -Encoding utf8 -Value $timeoutScriptText
         $timeoutJob = New-SelfTestJob -Name 'timeout' -FilePath $psPath `
             -Arguments @('-NoProfile', '-NonInteractive', '-File', $timeoutScript) `
-            -WorkingDirectory $tempRoot -LogBase 'timeout' -JobTimeoutSeconds 5
+            -WorkingDirectory $tempRoot -LogBase 'timeout' -JobTimeoutSeconds 8
         $timeoutTimer = [System.Diagnostics.Stopwatch]::StartNew()
         $timeoutResults = @(Invoke-SelfTestWave -Jobs @($timeoutJob) -Throttle 1 `
-                -LogDirectory (Join-Path $tempRoot 'timeout-logs') -TimeoutSeconds 5 -Quiet)
+                -LogDirectory (Join-Path $tempRoot 'timeout-logs') -TimeoutSeconds 8 -Quiet)
         $timeoutTimer.Stop()
         $timeoutResult = $timeoutResults | Select-Object -First 1
         $reaped = $false
@@ -715,7 +718,7 @@ Start-Sleep -Seconds 30
             $timeoutResults.Count -eq 1 -and $null -ne $timeoutResult -and
             $timeoutResult.TimedOut -and $timeoutResult.ExitCode -eq 124 -and
             (Test-Path -LiteralPath $childPid) -and
-            $timeoutLog.Contains('[timeout] timeout: killed after 5s (process tree)') -and
+            $timeoutLog.Contains('[timeout] timeout: killed after 8s (process tree)') -and
             $reaped
         ) "results=$($timeoutResults | ForEach-Object { "$($_.Name)=$($_.ExitCode)" } | Join-String -Separator ', '); reaped=$reaped; log='$timeoutLog'"
         Assert-RunnerCase 'timeout-prompt' ($timeoutTimer.Elapsed.TotalSeconds -lt 15) `

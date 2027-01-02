@@ -348,7 +348,9 @@ param(
 #requires -Version 7
 
 # Derived from the bound -SelfTest* switches instead of a second hardcoded list.
-$script:SelfTestSwitchesRequested = @($PSBoundParameters.Keys | Where-Object { $_ -match '^SelfTest\w+$' })
+if ($MyInvocation.InvocationName -ne '.') {
+    $script:SelfTestSwitchesRequested = @($PSBoundParameters.Keys | Where-Object { $_ -match '^SelfTest\w+$' })
+}
 
 $ErrorActionPreference = 'Stop'
 # A caller (for example an agent harness) may export GIT_DIR or GIT_WORK_TREE;

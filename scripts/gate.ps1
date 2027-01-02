@@ -428,16 +428,23 @@ function Get-SelfTestRunnerPlan {
     }
     $runnerPath = Join-Path $PSScriptRoot 'run-script-selftests.ps1'
     $pwsh = (Get-Process -Id $PID).Path
-    $arguments = @('-NoProfile', '-NonInteractive', '-File', $runnerPath, '-Plan', '-RepoRoot', $RepoRoot)
+    $arguments = @('-NoProfile', '-NonInteractive', '-File', $runnerPath, '-Plan', '-RepoRoot', $rootKey)
     if ($QueueRunnerPath) { $arguments += @('-QueueRunnerPath', $QueueRunnerPath) }
     $started = Start-GateChildProcess -FilePath $pwsh -ArgumentList $arguments -WorkingDirectory $rootKey
-    $started.Process.WaitForExit()
-    $stdout = [string]$started.Stdout.GetAwaiter().GetResult()
-    $stderr = [string]$started.Stderr.GetAwaiter().GetResult()
-    if ($started.Process.ExitCode -ne 0) {
-        throw (($stdout + "`n" + $stderr).Trim())
+    try {
+        if (-not $started.Process.WaitForExit(30000)) {
+            try { $started.Process.Kill($true) } catch { }
+            throw 'script self-test plan generation timed out after 30000 ms'
+        }
+        $stdout = [string]$started.Stdout.GetAwaiter().GetResult()
+        $stderr = [string]$started.Stderr.GetAwaiter().GetResult()
+        if ($started.Process.ExitCode -ne 0) {
+            throw (($stdout + "`n" + $stderr).Trim())
+        }
+        $plan = ($stdout | ConvertFrom-Json)
+    } finally {
+        try { $started.Process.Dispose() } catch { }
     }
-    $plan = ($stdout | ConvertFrom-Json)
     $script:SelfTestRunnerPlanCache[$cacheKey] = $plan
     return $plan
 }

@@ -179,7 +179,7 @@ Out of scope:
 - Add a `fixture-freeze` entry to `Get-DocsCheckPlan` in `scripts/gate.ps1`
   invoking `scripts/check-fixture-freeze.ps1` with args `@('-PrBase', $MergeBase)`
   and a failure message.
-- The gate self-test `docs-check-plan-count` is 11 (see W43), the expected
+- The gate self-test `docs-check-plan-count` is 10 (see W43), the expected
   names include `fixture-freeze`, and `Get-DocsCheckPlan -MergeBase 'abc'`
   includes `fixture-freeze` with `-PrBase abc`.
 
@@ -278,7 +278,7 @@ findings, one-line summary exit 0).
   `Test-RustSurfaceDoc` drops the archive wildcard; `Get-DocsCheckPlan` gains
   entries `doc-consistency` (`scripts/check-doc-consistency.ps1`, no args,
   failure message) and `adr-status` (`scripts/check-adr-status.ps1`, no args,
-  failure message), count 11; `Get-ScriptSelfTestPlan` gains both `-SelfTest`
+  failure message), count 10; `Get-ScriptSelfTestPlan` gains both `-SelfTest`
   commands, count 30.
 - `scripts/queue-runner/triage.ps1`: `$rustDocs = @()` and no archive wildcard
   in `Get-TriageGatePlan`.
@@ -329,7 +329,7 @@ CI1-CI11 cases (existing, updated where needed):
   `needs: changes`, the `if`, and `timeout-minutes`.
 - `gate-docs-check-fixture-freeze`: `Get-DocsCheckPlan -MergeBase 'abc'`
   includes `fixture-freeze` invoking `scripts/check-fixture-freeze.ps1` with
-  `-PrBase abc` and a failure message; `docs-check-plan-count` is 11 and the
+  `-PrBase abc` and a failure message; `docs-check-plan-count` is 10 and the
   names list includes `fixture-freeze`.
 - Updated docs-only/reuse/scripts-only/rust-surface cases now expect the
   formerly Rust-read docs (`docs/archive/deferred/open.md`,
@@ -351,7 +351,7 @@ W43 cases (new/updated):
   a failure message.
 - `gate-docs-check-adr-status`: `Get-DocsCheckPlan -MergeBase 'abc'` includes
   `adr-status` invoking `scripts/check-adr-status.ps1` with a failure message.
-- `docs-check-plan-count`: 11; `docs-check-plan-doc-consistency` and
+- `docs-check-plan-count`: 10; `docs-check-plan-doc-consistency` and
   `docs-check-plan-adr-status` names present.
 - `script-plan-command-count`: 31; `script-plan-commands` expects
   `scripts/check-doc-consistency.ps1 -SelfTest`,
@@ -396,7 +396,7 @@ requirement maps to gate self-tests:
 | CI4 — `Get-DocsCheckPlan` includes `fixture-freeze` with `-PrBase $MergeBase` | `gate-docs-check-fixture-freeze` | `.\scripts\gate.ps1 -SelfTest` |
 | CI5 — every job sets `timeout-minutes`; `changes` 1; sample jobs 5; `queue_runner_selftest` 10 | `ci-jobs-timeout-minutes` | `.\scripts\gate.ps1 -SelfTest` |
 | CI11 — queue-runner self-tests split into `queue_runner_selftest`; `scripts_selftest` runs the shared runner with script/python/PSScriptAnalyzer | `ci-selftest-jobs-split`, `ci-selftest-runs-test-runner` | `.\scripts\gate.ps1 -SelfTest` |
-| CI4/W43 — docs check plan has 11 entries including `doc-consistency` and `adr-status` with failure messages | `docs-check-plan-count`, `docs-check-plan-doc-consistency`, `docs-check-plan-adr-status`, `gate-docs-check-doc-consistency`, `gate-docs-check-adr-status` | `.\scripts\gate.ps1 -SelfTest` |
+| CI4/W43 — docs check plan has 10 entries including `doc-consistency` and `adr-status` with failure messages | `docs-check-plan-count`, `docs-check-plan-doc-consistency`, `docs-check-plan-adr-status`, `gate-docs-check-doc-consistency`, `gate-docs-check-adr-status` | `.\scripts\gate.ps1 -SelfTest` |
 | W43/CI031 — script self-test plan has 31 commands including both new `-SelfTest` scripts and the runner; runner plan matches the hardcoded expected switch and command lists | `script-plan-command-count`, `script-plan-commands`, `script-plan-runner-parity`, `script-plan-queue-switches` | `.\scripts\gate.ps1 -SelfTest` |
 | W43 — ci.yml `docs_checks` runs both new scripts | `ci-docs-checks-run-doc-consistency`, `ci-docs-checks-run-adr-status` | `.\scripts\gate.ps1 -SelfTest` |
 | W43/CI031 — ci.yml `scripts_selftest` invokes the runner whose plan runs both new `-SelfTest` commands | `ci-selftest-runs-doc-consistency`, `ci-selftest-runs-adr-status` | `.\scripts\gate.ps1 -SelfTest` |
@@ -427,7 +427,7 @@ requirement maps to gate self-tests:
 - CI11's `Get-ScriptSelfTestPlan` comment update and W43's `Get-DocsCheckPlan`
   / `Get-RustSurfaceDocs` / `Test-RustSurfaceDoc` / `Get-ScriptSelfTestPlan`
   changes are in implementation functions and are left to the coder; the
-  self-test command count is 30 and the docs check count is 11.
+  self-test command count is 30 and the docs check count is 10.
 - W43's `docs/tracking/items/2026-12/W43.md` closure is coder-owned in the
   same PR (the tester does not edit tracking items), with
   `.\scripts\update-tracking.ps1` run and no `- PR:` line.

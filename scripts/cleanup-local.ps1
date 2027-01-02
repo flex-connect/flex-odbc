@@ -807,9 +807,12 @@ function Invoke-SelfTest {
         }
         Write-Host 'cleanup-local self-test passed.'
     } finally {
-        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
-        foreach ($name in $savedGitEnv.Keys) {
-            [Environment]::SetEnvironmentVariable($name, $savedGitEnv[$name])
+        try {
+            Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+        } finally {
+            foreach ($name in $savedGitEnv.Keys) {
+                [Environment]::SetEnvironmentVariable($name, $savedGitEnv[$name])
+            }
         }
     }
 }

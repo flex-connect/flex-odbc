@@ -906,11 +906,14 @@ function Invoke-FixtureFreezeSelfTests {
         })
         Assert-Case 'ci-workflow-pr-base' ($prBaseStep.Count -gt 0) ("workflow steps checked: $($stepBlocks.Count)")
     } finally {
-        if (Test-Path -LiteralPath $temp) {
-            Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
-        }
-        foreach ($name in $savedGitEnv.Keys) {
-            [Environment]::SetEnvironmentVariable($name, $savedGitEnv[$name])
+        try {
+            if (Test-Path -LiteralPath $temp) {
+                Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        } finally {
+            foreach ($name in $savedGitEnv.Keys) {
+                [Environment]::SetEnvironmentVariable($name, $savedGitEnv[$name])
+            }
         }
     }
 }
