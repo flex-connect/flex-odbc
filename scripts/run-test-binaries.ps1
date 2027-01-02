@@ -442,9 +442,9 @@ function Get-BinaryJobEnvironment {
     if ([string]::IsNullOrWhiteSpace($LogBase)) {
         throw 'New-BinaryJob requires a non-empty LogBase for its OAuth cache root.'
     }
-    if ($LogBase -eq '.' -or $LogBase.Contains('..') -or
+    if ($LogBase -eq '.' -or $LogBase -eq '..' -or
         $LogBase.IndexOfAny([System.IO.Path]::GetInvalidFileNameChars()) -ge 0) {
-        throw "LogBase '$LogBase' must be a single path segment without path separators or '..'."
+        throw "LogBase '$LogBase' must be a single path segment, not '.' or '..', without path separators."
     }
     $cacheRoot = Join-Path ([System.IO.Path]::GetFullPath($OAuthCacheRoot)) $LogBase
     New-Item -ItemType Directory -Force -Path $cacheRoot | Out-Null
@@ -483,7 +483,8 @@ function New-BinaryJob {
 
 function New-RetryBinaryJob {
     # Build a fresh retry job for a failed binary: same binary and env, a
-    # unique LogBase ending in '--retry', and a fresh OAuth cache root.
+    # unique LogBase derived from <base>--retry (with a -N suffix on
+    # collision), and a fresh OAuth cache root.
     param(
         [Parameter(Mandatory)]$Failure,
         [Parameter(Mandatory)]$OriginalJob,
@@ -767,6 +768,24 @@ function Invoke-BinaryWaveWithRetry {
     return $merged
 }
 
+function Assert-TestBinariesPassed {
+    # Report final failures (after retry merge) and throw their names.
+    param([AllowEmptyCollection()][array]$Results = @())
+    $failed = @($Results | Where-Object { $_.ExitCode -ne 0 })
+    if ($failed.Count -eq 0) { return }
+    foreach ($failure in $failed) {
+        Write-Host ''
+        Write-Host "--- $($failure.Name) (exit $($failure.ExitCode); log: $($failure.Log)) ---" -ForegroundColor Red
+        if ($failure.FirstLog) {
+            Write-Host "first-attempt log: $($failure.FirstLog) (exit $($failure.FirstExitCode))" -ForegroundColor DarkGray
+        }
+        if ($failure.Log -and (Test-Path -LiteralPath $failure.Log)) {
+            Get-Content -LiteralPath $failure.Log -Tail 80 | ForEach-Object { Write-Host $_ }
+        }
+    }
+    throw ("test binaries failed: {0}" -f (($failed | ForEach-Object { $_.Name }) -join ', '))
+}
+
 function Invoke-TestBins {
     param(
         [string[]]$Package,
@@ -852,20 +871,7 @@ function Invoke-TestBins {
                 -HelperPath $HarnessInvocation -StrippedNames $script:StrippedEnvironmentNames)
 
         Write-Host "Logs: $LogRoot" -ForegroundColor DarkGray
-        $failed = @($results | Where-Object { $_.ExitCode -ne 0 })
-        if ($failed.Count -gt 0) {
-            foreach ($failure in $failed) {
-                Write-Host ''
-                Write-Host "--- $($failure.Name) (exit $($failure.ExitCode); log: $($failure.Log)) ---" -ForegroundColor Red
-                if ($failure.FirstLog) {
-                    Write-Host "first-attempt log: $($failure.FirstLog) (exit $($failure.FirstExitCode))" -ForegroundColor DarkGray
-                }
-                if (Test-Path -LiteralPath $failure.Log) {
-                    Get-Content -LiteralPath $failure.Log -Tail 80 | ForEach-Object { Write-Host $_ }
-                }
-            }
-            throw ("test binaries failed: {0}" -f (($failed | ForEach-Object { $_.Name }) -join ', '))
-        }
+        Assert-TestBinariesPassed -Results $results
         return $results
     } finally {
         Remove-Item -LiteralPath $oauthRoot -Recurse -Force -ErrorAction SilentlyContinue
@@ -1085,7 +1091,7 @@ $data | ConvertTo-Json | Set-Content -LiteralPath $env:PROBE_OUT
         Assert-RunnerCase 'oauth-cache-root-required' ($emptyRootThrew -and $relativeRootThrew -and $driveRelativeRootThrew) `
             "empty threw=$emptyRootThrew; relative threw=$relativeRootThrew; C:foo threw=$driveRelativeRootThrew"
 
-        $badLogBases = @('..\escape', 'sub/dir', 'a..b')
+        $badLogBases = @('..\escape', 'sub/dir', '..', '.')
         $badBaseResults = @()
         foreach ($badBase in $badLogBases) {
             $badBaseThrew = $false
@@ -1097,8 +1103,19 @@ $data | ConvertTo-Json | Set-Content -LiteralPath $env:PROBE_OUT
             }
             $badBaseResults += "$badBase=$badBaseThrew"
         }
-        Assert-RunnerCase 'log-base-validation' (@($badBaseResults | Where-Object { $_ -like '*=False' }).Count -eq 0) `
-            "log bases: $($badBaseResults -join '; ')"
+        $embeddedBaseJob = $null
+        $embeddedBaseThrew = $false
+        try {
+            $embeddedBaseJob = New-BinaryJob -Binary $arbitraryBinaries[0] `
+                -OAuthCacheRoot (Join-Path $tempFull 'oauth-jobs') -LogBase 'pkg--a..b'
+        } catch {
+            $embeddedBaseThrew = $true
+        }
+        Assert-RunnerCase 'log-base-validation' (
+            @($badBaseResults | Where-Object { $_ -like '*=False' }).Count -eq 0 -and
+            -not $embeddedBaseThrew -and $null -ne $embeddedBaseJob -and
+            (Test-Path -LiteralPath $embeddedBaseJob.Env['FLEX_ODBC_OAUTH_CACHE_ROOT'])
+        ) "log bases: $($badBaseResults -join '; '); embedded allowed=$(-not $embeddedBaseThrew)"
 
         $env:FLEX_ODBC_DLL = 'parent-dll.dll'
         $env:FLEX_ODBC_SETUP_DLL = 'parent-setup.dll'
@@ -1259,6 +1276,18 @@ exit 5
             $onlyFailResult.Retried -eq $true -and
             $onlyRun.Retried.Count -eq 1 -and $onlyRun.Retried[0] -eq 'selftest/only-fail'
         ) "retried=$($onlyRun.Retried -join ', '); pass=$($onlyPassResult.ExitCode) fail=$($onlyFailResult.ExitCode)"
+
+        $finalFailureMessage = ''
+        try {
+            Assert-TestBinariesPassed -Results @($retryPassRun.Results + $retryFailRun.Results) 6>$null
+        } catch {
+            $finalFailureMessage = [string]$_.Exception.Message
+        }
+        Assert-RunnerCase 'final-failure-message' (
+            $finalFailureMessage.Contains('test binaries failed:') -and
+            $finalFailureMessage.Contains('selftest/retry-fail') -and
+            -not $finalFailureMessage.Contains('selftest/retry-pass')
+        ) "message='$finalFailureMessage'"
 
         $retrySerialScript = Join-Path $tempFull 'retry-serial.ps1'
         Set-Content -LiteralPath $retrySerialScript -Value @'
