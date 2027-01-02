@@ -322,16 +322,12 @@ jobs:
         run: cargo build -p flex-odbc-setup
 
       # The crate's bins are the harness, the mock sidecar, and the stub setup
-      # provider. The benchmark crate is a workspace member; build it in the
-      # same invocation (ADR 0016 decision 6) so both share one feature union
-      # and the tonic/tokio stack compiles once.
-      - name: Build test-harness and perf benchmark tool
-        run: cargo build -p flex-odbc-test-harness -p flex-odbc-perf
-
-      # The Rust sample sidecar ships in the debug artifact for the sample and
-      # E2E jobs.
-      - name: Build Rust sample sidecar
-        run: cargo build -p flex-odbc-rust-sample
+      # provider; the Rust sample sidecar ships in the debug artifact for the
+      # sample and E2E jobs. ADR 0016 decision 6: build the benchmark crate in
+      # the same invocation so all packages share one feature union and the
+      # tonic/tokio stack compiles once.
+      - name: Build test-harness, perf benchmark, and Rust sample sidecar
+        run: cargo build -p flex-odbc-test-harness -p flex-odbc-perf -p flex-odbc-rust-sample
 
       # The Driver Manager call tracer ships in the debug artifact for the
       # developer bundle; tools/dm-proxy is a standalone workspace.
@@ -391,26 +387,29 @@ jobs:
       - name: Install Rust
         uses: ./.github/actions/install-rust
 
-      # This job is the only saver of the release target cache.
+      # build_release saves and restores its own release target cache; the
+      # perf job downloads the release benchmark binary as an artifact instead
+      # of restoring it.
       - name: Cache Cargo
         uses: ./.github/actions/cargo-cache
         with:
-          save-target: 'true'
           target: release
+          save-target: 'true'
 
       # The SDK deliverable: the driver DLL, the setup DLL, and the setup
       # schema. A driver also needs a sidecar implementation, which a developer
       # supplies. build-sdk.ps1 builds the release binaries and stages the
-      # setup DLL and schema beside flex_odbc.dll.
+      # setup DLL and schema beside flex_odbc.dll; -SkipSample skips the debug
+      # sample sidecar, which Build (debug) already stages.
       - name: Build SDK
         shell: pwsh
-        run: .\scripts\build-sdk.ps1
+        run: .\scripts\build-sdk.ps1 -SkipSample
 
-      # The perf job runs the benchmark in release and needs this job, so it
-      # restores the cache saved here and does not compile the tonic/tokio
-      # stack again.
+      # The perf job downloads this binary as the flex-odbc-perf-release
+      # artifact, so it does not rebuild it. --locked keeps it on the
+      # committed Cargo.lock.
       - name: Build release perf benchmark tool
-        run: cargo build --release -p flex-odbc-perf
+        run: cargo build --release --locked -p flex-odbc-perf
 
       - name: Stage binaries
         shell: pwsh
@@ -426,12 +425,24 @@ jobs:
               if (-not (Test-Path $file)) { throw "missing build artifact: $file" }
               Copy-Item $file $artifacts
           }
+          $perfArtifacts = Join-Path "${{ github.workspace }}" "artifacts-perf"
+          New-Item -ItemType Directory -Force -Path $perfArtifacts | Out-Null
+          $perf = Join-Path $release "flex-odbc-perf.exe"
+          if (-not (Test-Path $perf)) { throw "missing build artifact: $perf" }
+          Copy-Item $perf $perfArtifacts
 
       - name: Upload binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: flex-odbc-release-binaries
           path: artifacts
+          if-no-files-found: error
+
+      - name: Upload release perf benchmark tool
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: flex-odbc-perf-release
+          path: artifacts-perf
           if-no-files-found: error
 
   installer_build:
@@ -1099,26 +1110,23 @@ jobs:
   perf:
     name: Performance benchmark
     # Build jobs skip docs-only diffs and the weekly schedule, and a skipped or
-    # failed dependency skips this job too. Waiting for Build (release) lets
-    # the cache restore see the release benchmark binary it just saved, and
-    # Build (debug) supplies the test DLL.
+    # failed dependency skips this job too. Build (release) supplies the
+    # release benchmark binary as an artifact; Build (debug) supplies the test
+    # DLL.
     needs: [build_debug, build_release]
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      CARGO_BIN_EXE_flex-odbc-perf: ${{ github.workspace }}\artifacts\flex-odbc-perf.exe
     steps:
       # Full history so the merge-base baseline can be read from origin/main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
+      # The benchmark tool calls rustc -vV for the machine tag's rustc key.
       - name: Install Rust
         uses: ./.github/actions/install-rust
-
-      # Restore-only: Build (release) saves the release target cache.
-      - name: Cache Cargo
-        uses: ./.github/actions/cargo-cache
-        with:
-          target: release
 
       # The ADR 0008 decision 11 test DLL carries the trust seam for --dll.
       # Build (debug) already built and staged it as flex_odbc_test.dll.
@@ -1126,6 +1134,14 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: flex-odbc-debug-binaries
+          path: artifacts
+
+      # Build (release) built and staged the release benchmark binary, so this
+      # job does not restore a cargo cache or rebuild it.
+      - name: Download the release perf benchmark tool
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: flex-odbc-perf-release
           path: artifacts
 
       # ADR 0016 §8: the gate compares against the merge-base baseline, never

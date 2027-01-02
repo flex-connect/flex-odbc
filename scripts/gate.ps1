@@ -1541,8 +1541,7 @@ function Invoke-GateSelfTests {
             @{ Job = 'client-simulator'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = 'true' },
             @{ Job = 'abi_test'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = 'true' },
             @{ Job = 'conformance'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = 'true' },
-            @{ Job = 'samples_rust'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = 'true' },
-            @{ Job = 'perf'; SaveDeps = $null; SaveTarget = $null; Target = 'release'; TestDll = $null })) {
+            @{ Job = 'samples_rust'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = 'true' })) {
         $block = [string](Get-CiYamlJobBlock $ciText $spec.Job)
         if ($block -match 'actions/cache') { $cargoCacheInlineOk = $false }
         $use = Get-CiActionUseBlock $block './.github/actions/cargo-cache'
@@ -1563,7 +1562,7 @@ function Invoke-GateSelfTests {
             break
         }
     }
-    Assert-Gate 'ci-cargo-cache-action' ($cargoCacheActionOk -and ($cargoCacheUses -eq 8) -and $cargoCacheJobInputsOk -and $cargoCacheInlineOk) ("action=$cargoCacheActionOk uses=$cargoCacheUses per_job=$cargoCacheJobInputsOk ($cargoCacheInputDetail) no_inline=$cargoCacheInlineOk")
+    Assert-Gate 'ci-cargo-cache-action' ($cargoCacheActionOk -and ($cargoCacheUses -eq 7) -and $cargoCacheJobInputsOk -and $cargoCacheInlineOk) ("action=$cargoCacheActionOk uses=$cargoCacheUses per_job=$cargoCacheJobInputsOk ($cargoCacheInputDetail) no_inline=$cargoCacheInlineOk")
 
     # CI008-rust-sample-rebuilds-sidecar: samples_rust uses the staged rust-sidecar.exe instead of rebuilding.
     $samplesRustBlock = [string](Get-CiYamlJobBlock $ciText 'samples_rust')
@@ -1593,6 +1592,39 @@ function Invoke-GateSelfTests {
         $samplesCsharpBlock.Contains('samples/csharp-sample/test/Sidecar.Tests.csproj') -and
         $samplesCsharpBlock.Contains('samples/csharp-sample/src/Sidecar.csproj')
     Assert-Gate 'ci-samples-csharp-no-baseline-build' $samplesCsharpOk 'samples_csharp must not build tools/sqlserver-baseline/SqlServerBaseline.csproj'
+
+    # CI026-ci-speedup-step1: release perf artifact reuse and merged debug builds.
+    $ciDebugBlock = [string](Get-CiYamlJobBlock $ciText 'build_debug')
+    $ciReleaseBlock = [string](Get-CiYamlJobBlock $ciText 'build_release')
+    $ciPerfJobBlock = [string](Get-CiYamlJobBlock $ciText 'perf')
+    $perfDebugDownloadIndex = $ciPerfJobBlock.IndexOf('name: flex-odbc-debug-binaries')
+    $perfReleaseDownloadIndex = $ciPerfJobBlock.IndexOf('name: flex-odbc-perf-release')
+    $perfUsesReleaseArtifactOk =
+        ($null -ne (Get-CiActionUseBlock $ciPerfJobBlock './.github/actions/install-rust')) -and
+        ($null -eq (Get-CiActionUseBlock $ciPerfJobBlock './.github/actions/cargo-cache')) -and
+        ($ciPerfJobBlock -notmatch 'actions/cache') -and
+        ($ciPerfJobBlock -match '(?m)^\s+needs:\s*\[build_debug,\s*build_release\]\s*$') -and
+        ($ciPerfJobBlock -match '(?m)^\s+CARGO_BIN_EXE_flex-odbc-perf:\s*\$\{\{\s*github\.workspace\s*\}\}\\artifacts\\flex-odbc-perf\.exe\s*$') -and
+        ($ciPerfJobBlock -match '(?ms)- name: Download the release perf benchmark tool.*?name:\s*flex-odbc-perf-release\s*\r?\n\s*path:\s*artifacts') -and
+        ($perfDebugDownloadIndex -ge 0 -and $perfReleaseDownloadIndex -gt $perfDebugDownloadIndex) -and
+        $ciPerfJobBlock.Contains('-Profile release -Compare target\perf\baseline-local-release.json -Enforce -RequireMatch') -and
+        $ciPerfJobBlock.Contains('-Target mock -Dll artifacts\flex_odbc_test.dll -Profile release -ScanRows $scanRows -Compare target\perf\baseline-mock-release.json -Enforce -RequireMatch') -and
+        ($ciReleaseBlock -match 'cargo build --release --locked -p flex-odbc-perf') -and
+        ($ciReleaseBlock -match '(?ms)- name: Upload release perf benchmark tool.*?name:\s*flex-odbc-perf-release\s*\r?\n\s*path:\s*artifacts-perf') -and
+        $ciReleaseBlock.Contains('Join-Path $release "flex-odbc-perf.exe"') -and
+        ($ciReleaseBlock -match 'artifacts-perf')
+    Assert-Gate 'ci-perf-uses-release-artifact' $perfUsesReleaseArtifactOk 'perf must keep install-rust, need both build jobs, drop cargo-cache, download debug binaries then flex-odbc-perf-release into artifacts with CARGO_BIN_EXE_flex-odbc-perf, and run both enforced benchmarks; build_release must build --locked and upload flex-odbc-perf-release'
+
+    $releaseSkipSampleOk = $ciReleaseBlock.Contains('.\scripts\build-sdk.ps1 -SkipSample') -and
+        ($ciReleaseBlock -notmatch '(?m)^\s*run:\s*\.\\scripts\\build-sdk\.ps1\s*$')
+    Assert-Gate 'ci-build-release-skip-sample' $releaseSkipSampleOk 'build_release must call build-sdk.ps1 -SkipSample'
+
+    $debugSingleBuildOk =
+        $ciDebugBlock.Contains('run: cargo build -p flex-odbc-test-harness -p flex-odbc-perf -p flex-odbc-rust-sample') -and
+        ($ciDebugBlock -notmatch '(?m)cargo build -p flex-odbc-test-harness -p flex-odbc-perf\s*$') -and
+        ($ciDebugBlock -notmatch '(?m)run:\s*cargo build -p flex-odbc-rust-sample\s*$') -and
+        ($ciDebugBlock -notmatch 'Build Rust sample sidecar')
+    Assert-Gate 'ci-build-debug-single-rust-build' $debugSingleBuildOk 'build_debug must build the harness, perf tool, and Rust sample in one cargo invocation with no separate rust-sample build'
 
     $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-gate-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $temp -Force | Out-Null

@@ -13,7 +13,9 @@
 # host-chosen loopback port, appends --bind 127.0.0.1:<port> and
 # --launch-material-stdin, and mints the token and server certificate itself
 # (ADR 0021 decision 9), so the script writes no material and expands no
-# argument token. Use -DriverName to change the registered name. -SelfTest runs
+# argument token. Use -DriverName to change the registered name. -SkipSample
+# skips the debug Rust sample sidecar build; Build (release) in CI uses it
+# because Build (debug) already stages rust-sidecar.exe. -SelfTest runs
 # an unprivileged self-test of the provisioning helpers and exits before any
 # build or registration.
 [CmdletBinding(PositionalBinding = $false)]
@@ -51,6 +53,8 @@ param(
     # Local mode only: skip the Cert:\CurrentUser\Root import and print the
     # manual command instead. Launch mode has no effect.
     [switch]$NoTrustStore,
+    # Skip the debug Rust sample sidecar build (target\debug\rust-sidecar.exe).
+    [switch]$SkipSample,
     # Run the unprivileged in-file self-test and exit before build/register.
     [switch]$SelfTest
 )
@@ -1426,9 +1430,16 @@ if ($Register -or $RegisterOnly) {
             -SidecarLaunchArgs $SidecarLaunchArgs `
             -SidecarLaunchTimeoutMs $SidecarLaunchTimeoutMs `
             -SidecarIdleTimeoutMs $SidecarIdleTimeoutMs
+        $defaultSidecar = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot 'target\debug\rust-sidecar.exe'))
+        if ($SkipSample -and ([System.IO.Path]::GetFullPath($launchConfiguration.Executable) -ieq $defaultSidecar)) {
+            Write-Warning "-SkipSample skips rebuilding target\debug\rust-sidecar.exe; the launch executable may be stale."
+        }
     }
     elseif ($registrationMode -eq 'local') {
         Assert-LocalPort -Port $Port
+        if ($SkipSample) {
+            Write-Warning "-SkipSample leaves the local deployment without a built sidecar; the printed target\debug\rust-sidecar.exe may not exist."
+        }
     }
     else {
         Assert-ExplicitEndpoint -Endpoint $TransportEndpoint
@@ -1499,11 +1510,13 @@ try {
         throw "cargo build --release -p flex-odbc failed with exit code $LASTEXITCODE"
     }
 
-    # Build the Rust sample so the default setup has a sidecar server to run.
-    Write-Host "Building the sample sidecar..." -ForegroundColor Cyan
-    cargo build -p flex-odbc-rust-sample
-    if ($LASTEXITCODE -ne 0) {
-        throw "cargo build -p flex-odbc-rust-sample failed with exit code $LASTEXITCODE"
+    if (-not $SkipSample) {
+        # Build the Rust sample so the default setup has a sidecar server to run.
+        Write-Host "Building the sample sidecar..." -ForegroundColor Cyan
+        cargo build -p flex-odbc-rust-sample
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo build -p flex-odbc-rust-sample failed with exit code $LASTEXITCODE"
+        }
     }
 
     $Dll = Join-Path $RepoRoot "target\release\flex_odbc.dll"

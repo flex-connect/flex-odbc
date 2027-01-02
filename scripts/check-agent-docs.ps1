@@ -22,6 +22,13 @@ $ErrorActionPreference = 'Stop'
 
 $script:ScriptParamCache = @{}
 $script:Findings = New-Object System.Collections.Generic.List[object]
+$script:GitIgnoredCache = @{}
+$script:PendingBacktickedPaths = New-Object System.Collections.Generic.List[object]
+
+function Reset-DocCheckCaches {
+    $script:GitIgnoredCache = @{}
+    $script:PendingBacktickedPaths = New-Object System.Collections.Generic.List[object]
+}
 
 function Add-Finding {
     param([string]$File, [int]$Line, [string]$Message)
@@ -155,11 +162,65 @@ function Get-WorkflowJobNames {
 function Test-GitIgnored {
     param([string]$Root, [string]$Path)
 
+    $key = "$Root`0$Path"
+    if ($script:GitIgnoredCache.ContainsKey($key)) {
+        return [bool]$script:GitIgnoredCache[$key]
+    }
+    $ignored = $false
     try {
         & git -C $Root check-ignore -q -- $Path 2>$null
-        return ($LASTEXITCODE -eq 0)
+        $ignored = ($LASTEXITCODE -eq 0)
     } catch {
-        return $false
+        $ignored = $false
+    }
+    $script:GitIgnoredCache[$key] = $ignored
+    return $ignored
+}
+
+# Resolve many missing candidates in one git process. Exit 0 means at least one
+# path is ignored, 1 means none, and 128 or any spawn failure means none.
+function Resolve-GitIgnoredBatch {
+    param([string]$Root, [string[]]$Paths)
+
+    $missing = @($Paths |
+        Where-Object { -not $script:GitIgnoredCache.ContainsKey("$Root`0$_") } |
+        Sort-Object -Unique)
+    if ($missing.Count -eq 0) { return }
+
+    $ignoredPaths = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    try {
+        $psi = [System.Diagnostics.ProcessStartInfo]::new('git')
+        $psi.ArgumentList.Add('-C')
+        $psi.ArgumentList.Add($Root)
+        $psi.ArgumentList.Add('check-ignore')
+        $psi.ArgumentList.Add('--stdin')
+        $psi.ArgumentList.Add('-z')
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes((($missing -join "`0") + "`0"))
+        $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+        $proc.StandardInput.Close()
+        $proc.WaitForExit()
+        $stdout = $stdoutTask.GetAwaiter().GetResult()
+        $null = $stderrTask.GetAwaiter().GetResult()
+        if ($proc.ExitCode -eq 0 -and $stdout) {
+            foreach ($entry in ($stdout -split "`0")) {
+                if ($entry) {
+                    [void]$ignoredPaths.Add(($entry -replace '\\', '/'))
+                }
+            }
+        }
+    } catch {
+        $ignoredPaths.Clear()
+    }
+    foreach ($path in $missing) {
+        $script:GitIgnoredCache["$Root`0$path"] = $ignoredPaths.Contains(($path -replace '\\', '/'))
     }
 }
 
@@ -201,9 +262,11 @@ function Test-BacktickedPath {
         $isCandidate = $true
     }
     if (-not $isCandidate) { return }
+    # Most candidates exist; checking the filesystem first avoids spawning git
+    # for every backticked path.
+    if (Test-Path -LiteralPath (Join-Path $RepoRoot $normalized)) { return }
     if ($normalized -match '[<>*${}]' -or $normalized.Contains('..')) { return }
     if ($normalized -like '.local/*' -or $normalized -like 'target/*' -or $normalized -like '.worktrees/*') { return }
-    if (Test-GitIgnored -Root $RepoRoot -Path $normalized) { return }
 
     $segments = @($normalized -split '/')
     foreach ($segment in $segments) {
@@ -213,14 +276,17 @@ function Test-BacktickedPath {
     $hasShape = ($last.Contains('.') -or $normalized.EndsWith('/') -or $segments.Count -le 2)
     if (-not $hasShape) { return }
 
-    if (-not (Test-Path -LiteralPath (Join-Path $RepoRoot $normalized))) {
-        Add-Finding -File $File -Line $Line -Message ("path not found: {0}" -f $normalized)
-    }
+    $script:PendingBacktickedPaths.Add([pscustomobject]@{
+            File = $File
+            Line = $Line
+            Path = $normalized
+        })
 }
 
 function Invoke-Scan {
     param([string]$Root)
 
+    Reset-DocCheckCaches
     $scanFiles = Get-ScanFiles -Root $Root
     $workflowJobs = Get-WorkflowJobNames -Root $Root
 
@@ -323,6 +389,14 @@ function Invoke-Scan {
             }
         }
     }
+    if ($script:PendingBacktickedPaths.Count -gt 0) {
+        $pendingPaths = @($script:PendingBacktickedPaths | ForEach-Object { $_.Path } | Sort-Object -Unique)
+        Resolve-GitIgnoredBatch -Root $Root -Paths $pendingPaths
+        foreach ($pending in $script:PendingBacktickedPaths) {
+            if (Test-GitIgnored -Root $Root -Path $pending.Path) { continue }
+            Add-Finding -File $pending.File -Line $pending.Line -Message ("path not found: {0}" -f $pending.Path)
+        }
+    }
     # Size budget: CLAUDE.md must stay within 12 KB; rule files within 15 KB.
     # An oversized rule file is always a finding.
     $claudePath = Join-Path $Root 'CLAUDE.md'
@@ -365,6 +439,7 @@ function Invoke-SelfTest {
 
     function Invoke-Check {
         param([string]$Dir)
+        Reset-DocCheckCaches
         $invokeArgs = @('-NoProfile', '-NonInteractive', '-File', $PSCommandPath, '-RepoRoot', $Dir)
         $output = & $pwshPath @invokeArgs 2>&1 | Out-String
         return [pscustomobject]@{ Code = $LASTEXITCODE; Output = $output }
@@ -472,7 +547,7 @@ param(
         $result = Invoke-Check $dir
         Assert-Case 'existing-path' ($result.Code -eq 0) $result.Output
 
-        # ignored path
+        # ignored path (exists, so the filesystem check short-circuits it)
         $dir = New-CaseRepo @{
             'CLAUDE.md' = 'See `docs/ignored.md`.'
             '.gitignore' = "docs/ignored.md`n"
@@ -480,6 +555,29 @@ param(
         }
         $result = Invoke-Check $dir
         Assert-Case 'ignored-path' ($result.Code -eq 0) $result.Output
+
+        # missing ignored path (absent file, resolved by the batched check-ignore)
+        $dir = New-CaseRepo @{
+            'CLAUDE.md' = 'See `docs/ignored-missing.md`.'
+            '.gitignore' = "docs/ignored-missing.md`n"
+        }
+        $result = Invoke-Check $dir
+        Assert-Case 'missing-ignored-path' ($result.Code -eq 0) $result.Output
+
+        # batched missing candidates: duplicates, a second missing path, and an
+        # ignored missing path are resolved in one check-ignore invocation.
+        $dir = New-CaseRepo @{
+            'CLAUDE.md' = "See ``docs/missing-a.md``.`nAlso ``docs/missing-a.md``, ``docs/missing-b.md``, and ``docs/ignored-missing.md``."
+            '.gitignore' = "docs/ignored-missing.md`n"
+        }
+        $result = Invoke-Check $dir
+        Assert-Case 'missing-multi-path' (
+            $result.Code -eq 1 -and
+            $result.Output -match 'CLAUDE\.md:1: path not found: docs/missing-a\.md' -and
+            $result.Output -match 'CLAUDE\.md:2: path not found: docs/missing-a\.md' -and
+            $result.Output -match 'CLAUDE\.md:2: path not found: docs/missing-b\.md' -and
+            $result.Output -notmatch 'ignored-missing'
+        ) $result.Output
 
         # placeholder path
         $dir = New-CaseRepo @{ 'CLAUDE.md' = 'See `docs/<name>.md`.' }

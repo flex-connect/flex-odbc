@@ -801,8 +801,9 @@ param(
   - `--compare <Compare>` and `--enforce` are appended when supplied;
     `--require-match` is appended with `-RequireMatch`.
   - The cargo fallback is `cargo run --locked -q -p flex-odbc-perf --
-    <toolArguments>`; the prebuilt `CARGO_BIN_EXE_flex-odbc-perf` path is
-    unchanged.
+    <toolArguments>`; the prebuilt `CARGO_BIN_EXE_flex-odbc-perf` path runs
+    that binary directly and fails fast (exit 1 naming the path) when the
+    variable is set to a missing file (CI speedup step 1).
 - Usage errors (exit 2, stdout empty, stderr names the parameter):
   `-Enforce` without `-Compare`; `-RequireMatch` without `-Compare`;
   `-Iterations < 1`; `-Warmup < 0`;
