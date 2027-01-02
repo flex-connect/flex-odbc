@@ -576,6 +576,35 @@ function Get-TriageLogPath([string]$TaskId) {
     Join-Path (Get-LogDirectory) ("{0}-triage.log" -f (Get-SafeTaskLogId $TaskId))
 }
 
+# Per-task mailbox folder: <queue dir>/tasks/<safe id>/msgs. The runner
+# creates it at claim and removes the per-task folder at done.
+function Get-TaskMailboxDirectory([string]$TaskId, [string]$QueueFile = '') {
+    if (-not $TaskId) { return '' }
+    if (-not $QueueFile) { $QueueFile = $QueuePath }
+    if (-not $QueueFile) { return '' }
+    Join-Path (Split-Path -Parent $QueueFile) ('tasks\{0}\msgs' -f (Get-SafeTaskLogId $TaskId))
+}
+
+function Initialize-TaskMailbox([string]$TaskId, [string]$QueueFile = '') {
+    $dir = Get-TaskMailboxDirectory $TaskId $QueueFile
+    if (-not $dir) { return '' }
+    $taskDir = Split-Path -Parent $dir
+    if (Test-Path -LiteralPath $taskDir) {
+        Remove-Item -LiteralPath $taskDir -Recurse -Force
+    }
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $dir
+}
+
+function Clear-TaskMailbox([string]$TaskId, [string]$QueueFile = '') {
+    $dir = Get-TaskMailboxDirectory $TaskId $QueueFile
+    if (-not $dir) { return }
+    $taskDir = Split-Path -Parent $dir
+    if (Test-Path -LiteralPath $taskDir) {
+        Remove-Item -LiteralPath $taskDir -Recurse -Force
+    }
+}
+
 function Get-RepoHeadAndStatus([string]$RepoRoot) {
     $headOutput = @(& git -C $RepoRoot rev-parse HEAD 2>$null)
     if ($LASTEXITCODE -ne 0) { return $null }

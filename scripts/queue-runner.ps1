@@ -778,6 +778,11 @@ try {
             $lock.Dispose()
         }
 
+        # A fresh claim starts an empty per-task mailbox.
+        if ($task) {
+            [void](Initialize-TaskMailbox ([string]$task.id))
+        }
+
         # A task's branch can be left checked out in another worktree (for
         # example after a rebalance); release it so this lane can check it out.
         if ($task -and $task.branch) {

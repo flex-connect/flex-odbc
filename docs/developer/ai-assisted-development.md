@@ -327,15 +327,15 @@ the function PR.
 |---|---|---|---|---|---|
 | Human operator | Anything, including `.claude/**`, settings, and policy | Anything | Yes | All `queue-control` commands | Nothing except changing a documented invariant without an ADR |
 | Runner | No code edits | `git`, `gh`, the gate, the test tiers | **Yes — the only actor under the task queue** | **Yes — the only actor** | Editing task code or bypassing the gate |
-| `task-architect` | Task branch code, tests, and docs | Tests, `gate.ps1`, `task-tester`/`task-coder`/`task-reviewer`/`task-triage`/`task-pr-watcher`, `second-family-reviewer` (FFI diffs only), and (for an ADR task) `adr-griller` | No | `queue-control -Checkpoint` only, per the brief | Push, PR, merge, specs/baselines, `.claude/**`; direct repair outside `scripts/`, `docs/`, and configuration (`sdk/`, `proto/`, the mock, and `samples/` go to `task-coder`) |
+| `task-architect` | Task branch code, tests, and docs; mailbox messages | Tests, `gate.ps1`, `task-tester`/`task-coder`/`task-reviewer`/`task-triage`/`task-pr-watcher`, `second-family-reviewer` (FFI diffs only), and (for an ADR task) `adr-griller` | No | `queue-control -Checkpoint` only, per the brief | Push, PR, merge, specs/baselines, `.claude/**`; direct repair outside `scripts/`, `docs/`, and configuration (`sdk/`, `proto/`, the mock, and `samples/` go to `task-coder`) |
 | `task-triage` | Task branch code and tests, then commit | Narrow tests; no full gate (the runner gates) | No | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, `docs/developer/security-review.md` (CodeQL dismissal policy), `scripts/` outside the task's declared `touches`, and driver, mock, or sample code (mechanical/tooling diagnosis only) |
 | `queue-repair` | Task branch code and tests in the monitor's scratch worktree, then commit | Tests and `gate.ps1` | No (the monitor updates the branch and unblocks) | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, `.github/workflows/`, and killing processes |
 | `task-coder` (delivery repair) | Merge resolution; at most one fix commit on top | Resolve merge, `cargo fmt`, targeted `cargo check` | No (the runner pushes) | No | Amending a reviewed commit, substantive fixes, specs/baselines, `.claude/**` |
 | `task-pr-watcher` | Nothing (read-only) | No shell; the architect runs `scripts/pr-state.ps1` and passes the JSON | No | No | Any write, push, PR, or merge |
 | `adr-griller` | Nothing (read-only) | Reference fetch, read-only checks | No | No | Any write, commit, push, PR, or merge |
-| `task-tester` | Spec, fixture, scenarios, capture | Capture and baseline tools | No | No | Implementation code, hand-edited expectations |
-| `task-coder` | Implementation and its tests | Tests and the gate | No | No | Expectations, baselines, specs, push/PR/merge |
-| `task-reviewer` | Nothing (read-only) | Reference fetch, read-only checks; the `block-reviewer-writes.mjs` hook (applied per `docs/archive/agent-changes/reviewer-readonly-hooks.md`) denies shell writes | No | No | Any write |
+| `task-tester` | Spec, fixture, scenarios, capture; mailbox messages | Capture and baseline tools | No | No | Implementation code, hand-edited expectations |
+| `task-coder` | Implementation and its tests; mailbox messages | Tests and the gate | No | No | Expectations, baselines, specs, push/PR/merge |
+| `task-reviewer` | Mailbox messages only; no repo edits | Reference fetch, read-only checks; the `block-reviewer-writes.mjs` hook (applied per `docs/archive/agent-changes/reviewer-readonly-hooks.md`) denies shell writes | No | No | Any repo write or edit |
 | `second-family-reviewer` | Nothing (read-only) | Read-only checks; the `block-reviewer-writes.mjs` hook denies its writes | No | No | Any write |
 | `queue-proposer` | One proposal file under `.local/queue/proposals/` | Tracking/spec reads | No | No live queue writes | Implementation, applying its own proposal |
 
@@ -431,6 +431,23 @@ reason recorded and, when the commit touches a frozen path after the fixture
 commit, a `Fixture-Revision:` trailer. `architect-blocked` is reserved for a
 genuine owner decision (an ADR sign-off, an unresolved trade-off, a
 spec/reference conflict).
+
+**Per-task mailbox.** The runner creates `.local/queue/tasks/<id>/msgs/` at
+claim and removes the per-task folder at done. Subagents write small
+structured message files there instead of pasting full text into the next
+agent's prompt. A message file carries `from`, `to`, `type` (`spec-defect`,
+`revision`, `finding`, or `fix`), and `refs` (file:line and commit); findings
+also carry `severity` and `size` (`trivial`, `small`, or `normal`). The
+architect passes only the message file paths and its decisions to the next
+agent. The reviewer never applies fixes: it writes findings, and the
+architect decides who fixes each finding and records the outcome in the
+mailbox, either `fixed by architect in <sha>` or `sent to coder`. The
+architect fixes a finding itself only when severity is Low, the change is
+one or two lines, it changes no behavior (typos, names, comments, doc wording),
+and it touches no frozen fixture path, unsafe, FFI, or wire code; everything
+else goes to the coder with the message file path. Frozen-file changes still
+need the tester route and a `Fixture-Revision:` trailer; the 3-round limit
+stays.
 
 ### 5.2 Decision records (ADRs)
 
