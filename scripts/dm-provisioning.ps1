@@ -574,9 +574,12 @@ function Invoke-DmRegistryProvisioningSelfTest {
         }
         if (-not $flexTestsExistedBefore -and (Test-Path -LiteralPath $flexTestsKey)) {
             # Only remove the shared parent when this run created it and no
-            # sibling self-test or provisioning left children or values.
+            # sibling self-test or provisioning left children or values; a
+            # sibling may remove the parent between Test-Path and Get-Item.
             $children = @(Get-ChildItem -LiteralPath $flexTestsKey -ErrorAction SilentlyContinue)
-            $values = @((Get-Item -LiteralPath $flexTestsKey).GetValueNames())
+            $values = @()
+            $parentItem = Get-Item -LiteralPath $flexTestsKey -ErrorAction SilentlyContinue
+            if ($null -ne $parentItem) { $values = @($parentItem.GetValueNames()) }
             if ($children.Count -eq 0 -and $values.Count -eq 0) {
                 Remove-Item -Path $flexTestsKey -Force -ErrorAction SilentlyContinue
             }

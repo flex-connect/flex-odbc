@@ -16,8 +16,9 @@
 # -ScriptsOnly runs only the script commands and PSScriptAnalyzer. With
 # neither, all jobs run.
 #
-# -SelfTest runs the hermetic runner self-tests (no repository scripts, no
-# network).
+# -SelfTest runs the hermetic runner self-tests against temporary scripts; it
+# parses the repository queue-runner.ps1 param block for plan checks and uses
+# no network.
 param(
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
     [string]$QueueRunnerPath = '',
@@ -220,17 +221,46 @@ function New-UniqueLogDirectory {
     param([string]$BaseRoot)
 
     if (-not (Test-Path -LiteralPath $BaseRoot)) {
-        New-Item -ItemType Directory -Force -Path $BaseRoot | Out-Null
+        [void][System.IO.Directory]::CreateDirectory($BaseRoot)
     }
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $candidate = Join-Path $BaseRoot $stamp
-    $suffix = 1
-    while (Test-Path -LiteralPath $candidate) {
-        $candidate = Join-Path $BaseRoot ("{0}-{1}" -f $stamp, $suffix)
-        $suffix++
+    for ($attempt = 0; $attempt -lt 10; $attempt++) {
+        $suffix = if ($attempt -eq 0) { '' } else { '-' + [guid]::NewGuid().ToString('N').Substring(0, 8) }
+        $candidate = Join-Path $BaseRoot ("{0}-{1}{2}" -f $stamp, $PID, $suffix)
+        try {
+            New-Item -ItemType Directory -Path $candidate -ErrorAction Stop | Out-Null
+            return $candidate
+        } catch { }
     }
-    New-Item -ItemType Directory -Force -Path $candidate | Out-Null
-    return $candidate
+    throw "could not create a unique log directory under $BaseRoot"
+}
+
+function Close-SelfTestState {
+    param($State, [switch]$KillProcess)
+
+    if ($null -ne $State.Process) {
+        if ($KillProcess) {
+            try {
+                if (-not $State.Process.HasExited) { $State.Process.Kill($true) }
+            } catch {
+                try { Stop-Process -Id $State.Process.Id -Force -ErrorAction SilentlyContinue } catch { }
+            }
+        }
+    }
+    if ($null -ne $State.JobHandle) {
+        try { [void][FlexOdbcJobObject]::CloseHandle($State.JobHandle) } catch { }
+        $State.JobHandle = $null
+    }
+}
+
+function Read-SelfTestStreamText {
+    param($Task, [int]$WaitMilliseconds = 5000)
+
+    if ($null -eq $Task) { return '' }
+    try {
+        if ($Task.Wait($WaitMilliseconds)) { return [string]$Task.GetAwaiter().GetResult() }
+    } catch { }
+    return ''
 }
 
 function Start-SelfTestProcess {
@@ -260,31 +290,38 @@ function Start-SelfTestProcess {
         }
         $jobHandle = $null
     }
-    return [pscustomobject]@{
-        Process         = $process
-        Stdout          = $process.StandardOutput.ReadToEndAsync()
-        Stderr          = $process.StandardError.ReadToEndAsync()
-        JobHandle       = $jobHandle
-        LogFile         = $LogFile
-        Job             = $Job
-        Started         = [System.Diagnostics.Stopwatch]::StartNew()
+    $state = [pscustomobject]@{
+        Process          = $process
+        Stdout           = $process.StandardOutput.ReadToEndAsync()
+        Stderr           = $process.StandardError.ReadToEndAsync()
+        JobHandle        = $jobHandle
+        LogFile          = $LogFile
+        Job              = $Job
+        Started          = [System.Diagnostics.Stopwatch]::StartNew()
         EffectiveTimeout = [int]$Job.TimeoutSeconds
     }
+    return $state
 }
 
 function Complete-SelfTestProcess {
-    # Collect the output of a finished process, close its job object, write its
-    # log, and return the result object. A timeout already killed the tree.
+    # Close the job object first: kill-on-close reaps descendants that could
+    # otherwise hold the inherited stdout/stderr pipes open forever. Then read
+    # the streams with a bound, write the log, and return the result object.
     param($State, [bool]$TimedOut, [int]$ExitCode)
 
-    $stdout = ''
-    $stderr = ''
-    try { $stdout = [string]$State.Stdout.GetAwaiter().GetResult() } catch { $stdout = '' }
-    try { $stderr = [string]$State.Stderr.GetAwaiter().GetResult() } catch { $stderr = '' }
-    try { $State.Process.Dispose() } catch { }
-    if ($null -ne $State.JobHandle) {
-        try { [void][FlexOdbcJobObject]::CloseHandle($State.JobHandle) } catch { }
+    if ($null -ne $State.Process) {
+        try {
+            if (-not $State.Process.HasExited) {
+                try { $State.Process.Kill($true) } catch {
+                    try { Stop-Process -Id $State.Process.Id -Force -ErrorAction SilentlyContinue } catch { }
+                }
+            }
+        } catch { }
     }
+    Close-SelfTestState -State $State
+    $stdout = Read-SelfTestStreamText -Task $State.Stdout
+    $stderr = Read-SelfTestStreamText -Task $State.Stderr
+    try { $State.Process.Dispose() } catch { }
     $State.Started.Stop()
 
     $lines = @()
@@ -297,11 +334,11 @@ function Complete-SelfTestProcess {
     Set-Content -LiteralPath $State.LogFile -Value ($lines -join "`r`n") -Encoding utf8
 
     return [pscustomobject]@{
-        Name       = [string]$State.Job.Name
-        ExitCode   = $ExitCode
-        TimedOut   = $TimedOut
-        Log        = $State.LogFile
-        Seconds    = [Math]::Round($State.Started.Elapsed.TotalSeconds, 1)
+        Name     = [string]$State.Job.Name
+        ExitCode = $ExitCode
+        TimedOut = $TimedOut
+        Log      = $State.LogFile
+        Seconds  = [Math]::Round($State.Started.Elapsed.TotalSeconds, 1)
     }
 }
 
@@ -327,56 +364,86 @@ function Invoke-SelfTestWave {
     $results = [System.Collections.Generic.List[object]]::new()
     $usedBases = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
 
-    while ($pending.Count -gt 0 -or $running.Count -gt 0) {
-        while ($running.Count -lt $Throttle -and $pending.Count -gt 0) {
-            $job = $pending.Dequeue()
-            $base = if ($job.LogBase) { [string]$job.LogBase } else { ([string]$job.Name -replace '[^A-Za-z0-9_.-]', '_') }
-            $uniqueBase = $base
-            $suffix = 1
-            while ($usedBases.ContainsKey($uniqueBase)) {
-                $uniqueBase = "$base-$suffix"
-                $suffix++
-            }
-            $usedBases[$uniqueBase] = $true
-            if (-not $job.TimeoutSeconds -or [int]$job.TimeoutSeconds -le 0) {
-                $job.TimeoutSeconds = $TimeoutSeconds
-            }
-            if (-not $Quiet) {
-                Write-Host ("Running {0}..." -f $job.Name) -ForegroundColor Cyan
-            }
-            $logFile = Join-Path $LogDirectory ($uniqueBase + '.log')
-            $state = Start-SelfTestProcess -Job $job -LogFile $logFile
-            $running.Add($state)
-        }
-        for ($i = $running.Count - 1; $i -ge 0; $i--) {
-            $state = $running[$i]
-            $timedOut = $false
-            $exitCode = 0
-            if ($state.Process.HasExited) {
-                $state.Process.WaitForExit()
-                $exitCode = $state.Process.ExitCode
-            } elseif ($state.EffectiveTimeout -gt 0 -and
-                $state.Started.Elapsed.TotalSeconds -ge $state.EffectiveTimeout) {
-                $timedOut = $true
-                try { $state.Process.Kill($true) } catch { }
-                try { [void]$state.Process.WaitForExit(5000) } catch { }
-                $exitCode = 124
-            } else {
-                continue
-            }
-            $result = Complete-SelfTestProcess -State $state -TimedOut $timedOut -ExitCode $exitCode
-            $running.RemoveAt($i)
-            [void]$results.Add($result)
-            if (-not $Quiet) {
-                if ($result.ExitCode -eq 0) {
-                    Write-Host ("PASS {0} ({1}s)" -f $result.Name, $result.Seconds) -ForegroundColor Green
-                } else {
-                    Write-Host ("FAIL {0} (exit {1}, {2}s) log: {3}" -f $result.Name, $result.ExitCode, $result.Seconds, $result.Log) -ForegroundColor Red
+    try {
+        while ($pending.Count -gt 0 -or $running.Count -gt 0) {
+            while ($running.Count -lt $Throttle -and $pending.Count -gt 0) {
+                $job = $pending.Dequeue()
+                $base = if ($job.LogBase) { [string]$job.LogBase } else { ([string]$job.Name -replace '[^A-Za-z0-9_.-]', '_') }
+                $uniqueBase = $base
+                $suffix = 1
+                while ($usedBases.ContainsKey($uniqueBase)) {
+                    $uniqueBase = "$base-$suffix"
+                    $suffix++
+                }
+                $usedBases[$uniqueBase] = $true
+                if (-not $job.TimeoutSeconds -or [int]$job.TimeoutSeconds -le 0) {
+                    $job.TimeoutSeconds = $TimeoutSeconds
+                }
+                if (-not $Quiet) {
+                    Write-Host ("Running {0}..." -f $job.Name) -ForegroundColor Cyan
+                }
+                $logFile = Join-Path $LogDirectory ($uniqueBase + '.log')
+                try {
+                    $state = Start-SelfTestProcess -Job $job -LogFile $logFile
+                    $running.Add($state)
+                } catch {
+                    $message = "could not start $($job.FilePath): $($_.Exception.Message)"
+                    Set-Content -LiteralPath $logFile -Value @("[start] $message", '[exit] 127') -Encoding utf8
+                    $failed = [pscustomobject]@{
+                        Name     = [string]$job.Name
+                        ExitCode = 127
+                        TimedOut = $false
+                        Log      = $logFile
+                        Seconds  = 0
+                        Message  = $message
+                    }
+                    [void]$results.Add($failed)
+                    if (-not $Quiet) {
+                        Write-Host ("FAIL {0} (exit 127, start failed) log: {1}" -f $failed.Name, $failed.Log) -ForegroundColor Red
+                    }
                 }
             }
+            for ($i = $running.Count - 1; $i -ge 0; $i--) {
+                $state = $running[$i]
+                $timedOut = $false
+                $exitCode = 0
+                if ($state.Process.HasExited) {
+                    $state.Process.WaitForExit()
+                    $exitCode = $state.Process.ExitCode
+                } elseif ($state.EffectiveTimeout -gt 0 -and
+                    $state.Started.Elapsed.TotalSeconds -ge $state.EffectiveTimeout) {
+                    $timedOut = $true
+                    try { $state.Process.Kill($true) } catch {
+                        try { Stop-Process -Id $state.Process.Id -Force -ErrorAction SilentlyContinue } catch { }
+                    }
+                    try {
+                        if (-not $state.Process.WaitForExit(5000)) {
+                            try { Stop-Process -Id $state.Process.Id -Force -ErrorAction SilentlyContinue } catch { }
+                        }
+                    } catch { }
+                    $exitCode = 124
+                } else {
+                    continue
+                }
+                $result = Complete-SelfTestProcess -State $state -TimedOut $timedOut -ExitCode $exitCode
+                $running.RemoveAt($i)
+                [void]$results.Add($result)
+                if (-not $Quiet) {
+                    if ($result.ExitCode -eq 0) {
+                        Write-Host ("PASS {0} ({1}s)" -f $result.Name, $result.Seconds) -ForegroundColor Green
+                    } else {
+                        Write-Host ("FAIL {0} (exit {1}, {2}s) log: {3}" -f $result.Name, $result.ExitCode, $result.Seconds, $result.Log) -ForegroundColor Red
+                    }
+                }
+            }
+            if ($pending.Count -gt 0 -or $running.Count -gt 0) {
+                Start-Sleep -Milliseconds 50
+            }
         }
-        if ($pending.Count -gt 0 -or $running.Count -gt 0) {
-            Start-Sleep -Milliseconds 50
+    } finally {
+        foreach ($state in @($running)) {
+            Close-SelfTestState -State $state -KillProcess
+            try { $state.Process.Dispose() } catch { }
         }
     }
     return @($results)
@@ -389,7 +456,6 @@ function Invoke-ScriptSelfTestsMain {
         [int]$RequestedThrottle,
         [int]$RequestedTimeoutSeconds,
         [string]$RequestedLogRoot,
-        [bool]$IsSequential,
         [bool]$OnlyQueueRunner,
         [bool]$OnlyScripts,
         [bool]$SkipAnalyzer
@@ -570,14 +636,32 @@ exit 3
         $failLog = if (Test-Path -LiteralPath $byName['fail7'].Log) { Get-Content -LiteralPath $byName['fail7'].Log -Raw } else { '' }
         Assert-RunnerCase 'log-records-exit-code' ($failLog.Contains('[exit] 7')) "log='$failLog'"
 
+        # --- start failure is isolated and does not stop the wave ------------
+        $badStartJob = New-SelfTestJob -Name 'badstart' -FilePath (Join-Path $tempRoot 'missing-program.exe') `
+            -Arguments @() -WorkingDirectory $tempRoot -LogBase 'badstart'
+        $markerAfter = Join-Path $tempRoot 'after-badstart.marker'
+        $afterJob = New-SelfTestJob -Name 'after' -FilePath $psPath `
+            -Arguments @('-NoProfile', '-NonInteractive', '-File', $passScript, $markerAfter) `
+            -WorkingDirectory $tempRoot -LogBase 'after'
+        $badStartResults = @(Invoke-SelfTestWave -Jobs @($badStartJob, $afterJob) -Throttle 2 `
+                -LogDirectory (Join-Path $tempRoot 'badstart-logs') -TimeoutSeconds 30 -Quiet)
+        $badStartResult = $badStartResults | Where-Object { $_.Name -eq 'badstart' } | Select-Object -First 1
+        $afterResult = $badStartResults | Where-Object { $_.Name -eq 'after' } | Select-Object -First 1
+        $badStartLog = if ($badStartResult -and (Test-Path -LiteralPath $badStartResult.Log)) { Get-Content -LiteralPath $badStartResult.Log -Raw } else { '' }
+        Assert-RunnerCase 'start-failure-does-not-stop-wave' (
+            $badStartResults.Count -eq 2 -and $null -ne $badStartResult -and
+            $badStartResult.ExitCode -eq 127 -and $badStartLog.Contains('[start]') -and
+            $null -ne $afterResult -and $afterResult.ExitCode -eq 0 -and
+            (Test-Path -LiteralPath $markerAfter)
+        ) "results=$($badStartResults | ForEach-Object { "$($_.Name)=$($_.ExitCode)" } | Join-String -Separator ', ')"
+
         # --- timeout kills the process tree ----------------------------------
         $timeoutScript = Join-Path $tempRoot 'timeout.ps1'
         $childPid = Join-Path $tempRoot 'timeout-child.pid'
         $childScript = Join-Path $tempRoot 'timeout-child.ps1'
         $childPidLiteral = $childPid.Replace("'", "''")
         $childScriptLiteral = $childScript.Replace("'", "''")
-        $childScriptText = "Set-Content -LiteralPath '$childPidLiteral' -Value `$PID`nStart-Sleep -Seconds 30"
-        Set-Content -LiteralPath $childScript -Encoding utf8 -Value $childScriptText
+        Set-Content -LiteralPath $childScript -Encoding utf8 -Value 'Start-Sleep -Seconds 30'
         $timeoutScriptText = @"
 `$psi = [System.Diagnostics.ProcessStartInfo]::new()
 `$psi.FileName = '$($psPath.Replace("'", "''"))'
@@ -587,25 +671,27 @@ exit 3
 `$psi.ArgumentList.Add('-NonInteractive')
 `$psi.ArgumentList.Add('-File')
 `$psi.ArgumentList.Add('$childScriptLiteral')
-`$null = [System.Diagnostics.Process]::Start(`$psi)
+`$child = [System.Diagnostics.Process]::Start(`$psi)
+Set-Content -LiteralPath '$childPidLiteral' -Value `$child.Id
 Start-Sleep -Seconds 30
 "@
         Set-Content -LiteralPath $timeoutScript -Encoding utf8 -Value $timeoutScriptText
         $timeoutJob = New-SelfTestJob -Name 'timeout' -FilePath $psPath `
             -Arguments @('-NoProfile', '-NonInteractive', '-File', $timeoutScript) `
-            -WorkingDirectory $tempRoot -LogBase 'timeout' -JobTimeoutSeconds 1
+            -WorkingDirectory $tempRoot -LogBase 'timeout' -JobTimeoutSeconds 3
         $timeoutTimer = [System.Diagnostics.Stopwatch]::StartNew()
         $timeoutResults = @(Invoke-SelfTestWave -Jobs @($timeoutJob) -Throttle 1 `
-                -LogDirectory (Join-Path $tempRoot 'timeout-logs') -TimeoutSeconds 1 -Quiet)
+                -LogDirectory (Join-Path $tempRoot 'timeout-logs') -TimeoutSeconds 3 -Quiet)
         $timeoutTimer.Stop()
         $timeoutResult = $timeoutResults | Select-Object -First 1
-        $reaped = $true
+        $reaped = $false
         if (Test-Path -LiteralPath $childPid) {
             $childPidValue = 0
             if ([int]::TryParse((Get-Content -LiteralPath $childPid -Raw).Trim(), [ref]$childPidValue)) {
-                $reaped = $false
+                $reaped = $true
                 for ($attempt = 0; $attempt -lt 30; $attempt++) {
                     if (-not (Get-Process -Id $childPidValue -ErrorAction SilentlyContinue)) { $reaped = $true; break }
+                    $reaped = $false
                     Start-Sleep -Milliseconds 100
                 }
                 if (-not $reaped) { try { Stop-Process -Id $childPidValue -Force } catch { } }
@@ -618,11 +704,35 @@ Start-Sleep -Seconds 30
         Assert-RunnerCase 'timeout-kills-tree' (
             $timeoutResults.Count -eq 1 -and $null -ne $timeoutResult -and
             $timeoutResult.TimedOut -and $timeoutResult.ExitCode -eq 124 -and
-            $timeoutLog.Contains('[timeout] timeout: killed after 1s (process tree)') -and
+            (Test-Path -LiteralPath $childPid) -and
+            $timeoutLog.Contains('[timeout] timeout: killed after 3s (process tree)') -and
             $reaped
         ) "results=$($timeoutResults | ForEach-Object { "$($_.Name)=$($_.ExitCode)" } | Join-String -Separator ', '); reaped=$reaped; log='$timeoutLog'"
         Assert-RunnerCase 'timeout-prompt' ($timeoutTimer.Elapsed.TotalSeconds -lt 15) `
             "timeout wave took $([math]::Round($timeoutTimer.Elapsed.TotalSeconds, 1))s"
+
+        # --- timeout completion still proceeds when Kill throws ---------------
+        $fakeLog = Join-Path $tempRoot 'fake-timeout.log'
+        $fakeProcess = [pscustomobject]@{ HasExited = $false; Id = 0 }
+        $fakeProcess | Add-Member -MemberType ScriptMethod -Name Kill -Value { param($tree) throw 'kill failed' }
+        $fakeProcess | Add-Member -MemberType ScriptMethod -Name Dispose -Value { }
+        $fakeState = [pscustomobject]@{
+            Process          = $fakeProcess
+            Stdout           = [System.Threading.Tasks.Task]::FromResult([string]'')
+            Stderr           = [System.Threading.Tasks.Task]::FromResult([string]'')
+            JobHandle        = $null
+            LogFile          = $fakeLog
+            Job              = [pscustomobject]@{ Name = 'fake-timeout' }
+            Started          = [System.Diagnostics.Stopwatch]::StartNew()
+            EffectiveTimeout = 1
+        }
+        $fakeResult = Complete-SelfTestProcess -State $fakeState -TimedOut $true -ExitCode 124
+        $fakeText = if (Test-Path -LiteralPath $fakeLog) { Get-Content -LiteralPath $fakeLog -Raw } else { '' }
+        Assert-RunnerCase 'timeout-kill-throw-still-completes' (
+            $null -ne $fakeResult -and $fakeResult.TimedOut -and $fakeResult.ExitCode -eq 124 -and
+            $fakeText.Contains('[timeout] fake-timeout: killed after 1s (process tree)') -and
+            $fakeText.Contains('[exit] 124')
+        ) "result=$($fakeResult | ConvertTo-Json -Compress); log='$fakeText'"
     } finally {
         Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -659,7 +769,7 @@ try {
     if (-not $planQueueRunnerPath) { $planQueueRunnerPath = Join-Path $RepoRoot 'scripts\queue-runner.ps1' }
     $code = Invoke-ScriptSelfTestsMain -RepositoryRoot $RepoRoot -QueueRunnerScriptPath $planQueueRunnerPath `
         -RequestedThrottle $effectiveThrottle -RequestedTimeoutSeconds $TimeoutSeconds `
-        -RequestedLogRoot $LogRoot -IsSequential ([bool]$Sequential) `
+        -RequestedLogRoot $LogRoot `
         -OnlyQueueRunner ([bool]$QueueRunnerOnly) -OnlyScripts ([bool]$ScriptsOnly) `
         -SkipAnalyzer ([bool]$SkipPSScriptAnalyzer)
     exit $code

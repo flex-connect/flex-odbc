@@ -199,17 +199,20 @@ Out of scope:
     and runs each switch as its own process.
   - `scripts_selftest` (name `Script self-tests`, kept — it is a required
     check) installs PSScriptAnalyzer and runs
-    `scripts/run-script-selftests.ps1 -ScriptsOnly`: the 30 script self-test
-    commands (28 PowerShell plus 2 python), the runner's own `-SelfTest`, and
-    PSScriptAnalyzer concurrently in the same throttle-3 wave.
+    `scripts/run-script-selftests.ps1 -ScriptsOnly`: 31 commands (29 PowerShell
+    commands — 28 script self-tests plus the runner's own `-SelfTest` — and 2
+    python self-tests) plus PSScriptAnalyzer concurrently in the same throttle-3
+    wave.
 - Both `needs: changes`, both use
   `if: ${{ !cancelled() && (needs.changes.outputs.scripts == 'true' || needs.changes.result != 'success') }}`,
   `runs-on: windows-latest`, `timeout-minutes: 10` (or 20 for `scripts_selftest`,
   existing), checkout.
 - The runner is the single source of truth for the commands and required
   queue-runner switches (`-Plan` JSON); `gate.ps1` `Get-ScriptSelfTestPlan`
-  derives its plan from it (31 commands, see W43) and `gate.ps1 -SelfTest`
-  asserts runner/gate parity.
+  derives its plan from it (31 commands, see W43). `gate.ps1 -SelfTest`
+  compares the runner plan directly against the hardcoded expected switch
+  list and command list, requiring exact counts and no missing or extra
+  entries.
 
 ### W43 — Doc-consistency and ADR status scripts
 
@@ -354,7 +357,8 @@ W43 cases (new/updated):
   `scripts/check-doc-consistency.ps1 -SelfTest`,
   `scripts/check-adr-status.ps1 -SelfTest`, and
   `scripts/run-script-selftests.ps1 -SelfTest`; `script-plan-runner-parity`
-  asserts the gate plan equals the runner's `-Plan` output.
+  compares the runner's `-Plan` output directly against the hardcoded expected
+  switch and command lists (exact counts, no missing or extra entries).
 - `ci-docs-checks-run-doc-consistency`: ci.yml `docs_checks` block contains
   `.\scripts\check-doc-consistency.ps1`.
 - `ci-docs-checks-run-adr-status`: ci.yml `docs_checks` block contains
@@ -393,7 +397,7 @@ requirement maps to gate self-tests:
 | CI5 — every job sets `timeout-minutes`; `changes` 1; sample jobs 5; `queue_runner_selftest` 10 | `ci-jobs-timeout-minutes` | `.\scripts\gate.ps1 -SelfTest` |
 | CI11 — queue-runner self-tests split into `queue_runner_selftest`; `scripts_selftest` runs the shared runner with script/python/PSScriptAnalyzer | `ci-selftest-jobs-split`, `ci-selftest-runs-test-runner` | `.\scripts\gate.ps1 -SelfTest` |
 | CI4/W43 — docs check plan has 11 entries including `doc-consistency` and `adr-status` with failure messages | `docs-check-plan-count`, `docs-check-plan-doc-consistency`, `docs-check-plan-adr-status`, `gate-docs-check-doc-consistency`, `gate-docs-check-adr-status` | `.\scripts\gate.ps1 -SelfTest` |
-| W43/CI031 — script self-test plan has 31 commands including both new `-SelfTest` scripts and the runner; gate plan equals the runner plan | `script-plan-command-count`, `script-plan-commands`, `script-plan-runner-parity`, `script-plan-queue-switches` | `.\scripts\gate.ps1 -SelfTest` |
+| W43/CI031 — script self-test plan has 31 commands including both new `-SelfTest` scripts and the runner; runner plan matches the hardcoded expected switch and command lists | `script-plan-command-count`, `script-plan-commands`, `script-plan-runner-parity`, `script-plan-queue-switches` | `.\scripts\gate.ps1 -SelfTest` |
 | W43 — ci.yml `docs_checks` runs both new scripts | `ci-docs-checks-run-doc-consistency`, `ci-docs-checks-run-adr-status` | `.\scripts\gate.ps1 -SelfTest` |
 | W43/CI031 — ci.yml `scripts_selftest` invokes the runner whose plan runs both new `-SelfTest` commands | `ci-selftest-runs-doc-consistency`, `ci-selftest-runs-adr-status` | `.\scripts\gate.ps1 -SelfTest` |
 | W43 — both new scripts exist | `doc-consistency-scripts-exist` | `.\scripts\gate.ps1 -SelfTest` |

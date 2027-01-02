@@ -278,7 +278,9 @@ any changed path matches `scripts/*` (or `scripts/**`). Computation:
   scripts_selftest:
     name: Script self-tests
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.scripts == 'true' }}
+    # A failed change detection must not silently skip the self-tests: a
+    # skipped required check counts as a pass for branch protection.
+    if: ${{ !cancelled() && (needs.changes.outputs.scripts == 'true' || needs.changes.result != 'success') }}
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -594,9 +596,10 @@ drafts are applyable and `.claude/**` is untouched.
   fields (`commit`, `tip`, `status`) are documented in `docs/developer/queue-lanes.md` and
   this spec; a follow-up can add them to `docs/developer/queue-progress.md` if the
   architect expands touches.
-- `scripts/gate.ps1` is outside the task's touches. The new self-tests run in
-  the CI `scripts_selftest` job; the local gate does not run them unless the
-  architect expands touches.
+- `scripts/gate.ps1` was outside the original W43 touches. CI031 later wired
+  the local gate to the shared `scripts/run-script-selftests.ps1` runner, so
+  the gate now runs these self-tests and asserts the runner plan in
+  `gate.ps1 -SelfTest`.
 - PSScriptAnalyzer is not installed by default on `windows-latest`; the job
   installs it with `Install-Module -Scope CurrentUser -Force`. The exact
   `ExcludeRules` list depends on the analyzer baseline; the coder must run the

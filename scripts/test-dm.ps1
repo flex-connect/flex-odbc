@@ -1495,8 +1495,8 @@ function Invoke-SetupSmoke {
 # ODBC.INI tree or HKLM, and asserts the real trees are unchanged.
 function Invoke-DmSelfTest {
     $results = [System.Collections.Generic.List[object]]::new()
-    $selfTestBase = "HKCU:\SOFTWARE\FlexOdbcTests\TestDmSelfTest-$PID-$([guid]::NewGuid().ToString('N'))"
-    $flexTestsKey = "HKCU:\SOFTWARE\FlexOdbcTests"
+    $flexTestsKey = "HKCU:\SOFTWARE\FlexOdbcTests-$PID-$([guid]::NewGuid().ToString('N'))"
+    $selfTestBase = Join-Path $flexTestsKey "TestDmSelfTest-$PID-$([guid]::NewGuid().ToString('N'))"
     $baseExistedBefore = Test-Path $selfTestBase
     $flexTestsExistedBefore = Test-Path $flexTestsKey
     $runIds = [System.Collections.Generic.List[string]]::new()
@@ -1946,7 +1946,7 @@ function Invoke-DmSelfTest {
         # order. The helper owns its own cleanup, so an unexpected throw is the
         # only thing to catch here.
         try {
-            $helperBase = "HKCU:\SOFTWARE\FlexOdbcTests\TestDmProvisioningSelfTest-$PID-$([guid]::NewGuid().ToString('N'))"
+            $helperBase = Join-Path $flexTestsKey "TestDmProvisioningSelfTest-$PID-$([guid]::NewGuid().ToString('N'))"
             $helperResults = @(Invoke-DmRegistryProvisioningSelfTest -BasePath $helperBase)
             foreach ($result in $helperResults) {
                 $results.Add($result)
@@ -1969,10 +1969,12 @@ function Invoke-DmSelfTest {
             Remove-Item -Path $selfTestBase -Force -ErrorAction SilentlyContinue
         }
         if (-not $flexTestsExistedBefore -and (Test-Path $flexTestsKey)) {
-            # Only remove the shared parent when this run created it and no
-            # sibling self-test or provisioning left children or values.
+            # Only remove the per-process root when no helper key or value
+            # remains; a sibling process may remove it between Test-Path and Get-Item.
             $children = @(Get-ChildItem -LiteralPath $flexTestsKey -ErrorAction SilentlyContinue)
-            $values = @((Get-Item -LiteralPath $flexTestsKey).GetValueNames())
+            $values = @()
+            $parentItem = Get-Item -LiteralPath $flexTestsKey -ErrorAction SilentlyContinue
+            if ($null -ne $parentItem) { $values = @($parentItem.GetValueNames()) }
             if ($children.Count -eq 0 -and $values.Count -eq 0) {
                 Remove-Item -Path $flexTestsKey -Force -ErrorAction SilentlyContinue
             }

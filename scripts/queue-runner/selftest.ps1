@@ -601,8 +601,8 @@ function Invoke-RepairSelfTests {
         & git --git-dir $remote symbolic-ref HEAD refs/heads/main
         & git init --quiet $repo
         Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-setup' 'git init failed'
-        # The replay cherry-picks without -c, so the throwaway repo carries its
-        # own identity instead of depending on the host's global config.
+        # The queue-runner self-test entry supplies commit identity and
+        # core.autocrlf through the environment for throwaway repos.
         New-RpCommit $repo 'README.md' 'test' 'init'
         & git -C $repo remote add origin $remote
         & git -C $repo push --quiet -u origin HEAD:main
@@ -7723,7 +7723,7 @@ function Invoke-SplitSelfTests {
         @($Ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] } | ForEach-Object { $_.Name })
     }
 
-    function Invoke-SpBoundedChild([string]$FilePath, [string[]]$Arguments, [int]$TimeoutMs) {
+    function Invoke-SpBoundedChild([string]$FilePath, [string[]]$Arguments, [int]$TimeoutMs, [string]$ReadyPath = '') {
         $psi = [System.Diagnostics.ProcessStartInfo]::new()
         $psi.FileName = $FilePath
         foreach ($arg in $Arguments) { $psi.ArgumentList.Add($arg) }
@@ -7735,10 +7735,23 @@ function Invoke-SplitSelfTests {
         try {
             $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
             $stderrTask = $proc.StandardError.ReadToEndAsync()
-            if (-not $proc.WaitForExit($TimeoutMs)) {
-                try { $proc.Kill($true) } catch { try { $proc.Kill() } catch { } }
-                $proc.WaitForExit()
-                throw "child pwsh timed out after $TimeoutMs ms"
+            if ($ReadyPath) {
+                # Wait for the child to signal readiness (startup under load)
+                # before the bounded timeout starts.
+                $readyTimer = [System.Diagnostics.Stopwatch]::StartNew()
+                while (-not (Test-Path -LiteralPath $ReadyPath)) {
+                    if ($proc.HasExited) { throw "child pwsh exited before writing readiness file after $TimeoutMs ms timeout" }
+                    if ($readyTimer.ElapsedMilliseconds -ge 60000) { throw "child pwsh did not become ready after 60000 ms" }
+                    Start-Sleep -Milliseconds 25
+                }
+            }
+            $timer = [System.Diagnostics.Stopwatch]::StartNew()
+            while (-not $proc.WaitForExit(50)) {
+                if ($timer.ElapsedMilliseconds -ge $TimeoutMs) {
+                    try { $proc.Kill($true) } catch { try { $proc.Kill() } catch { } }
+                    try { [void]$proc.WaitForExit(5000) } catch { }
+                    throw "child pwsh timed out after $TimeoutMs ms"
+                }
             }
             $proc.WaitForExit()
             return [pscustomobject]@{
@@ -8062,7 +8075,7 @@ Start-Sleep -Seconds 10
         Set-Content -LiteralPath $sleepChild -Value $sleepScript -Encoding utf8
         $timeoutMessage = ''
         try {
-            Invoke-SpBoundedChild $pwshPath @('-NoProfile', '-NonInteractive', '-File', $sleepChild) 4000 | Out-Null
+            Invoke-SpBoundedChild $pwshPath @('-NoProfile', '-NonInteractive', '-File', $sleepChild) 4000 $sleepPidPath | Out-Null
         } catch {
             $timeoutMessage = $_.Exception.Message
         }

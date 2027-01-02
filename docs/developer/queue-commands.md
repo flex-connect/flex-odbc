@@ -528,10 +528,10 @@ JSON. `queue_runner_selftest` runs `scripts/run-script-selftests.ps1
 `scripts/queue-runner.ps1`'s param block (including `-SelfTestSplit`), requires
 all ten switches, and runs each in its own `pwsh -NoProfile -NonInteractive
 -File` process. `scripts_selftest` installs PSScriptAnalyzer when absent and
-runs `scripts/run-script-selftests.ps1 -ScriptsOnly`, which runs the 30 script
-self-test commands (28 PowerShell commands plus the two python self-tests) and
-the runner's own `-SelfTest` as 31 jobs, plus PSScriptAnalyzer as a concurrent
-job in the same wave.
+runs `scripts/run-script-selftests.ps1 -ScriptsOnly`, which runs 31 jobs: 29
+PowerShell commands (28 script self-tests plus the runner's own `-SelfTest`)
+and the two python self-tests, plus PSScriptAnalyzer as a concurrent job in the
+same wave.
 
 The runner defaults to `-Throttle 3` (`-Sequential` forces 1), bounds each job
 with a timeout and kills its process tree, writes per-job logs under

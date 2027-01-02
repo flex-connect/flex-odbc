@@ -409,6 +409,15 @@ function Get-SelfTestRunnerPlan {
         [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot)
     )
 
+    if (-not $script:SelfTestRunnerPlanCache) {
+        $script:SelfTestRunnerPlanCache = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
+    }
+    $rootKey = try { [System.IO.Path]::GetFullPath($RepoRoot) } catch { $RepoRoot }
+    $runnerKey = try { if ($QueueRunnerPath) { [System.IO.Path]::GetFullPath($QueueRunnerPath) } else { '' } } catch { $QueueRunnerPath }
+    $cacheKey = "$rootKey|$runnerKey"
+    if ($script:SelfTestRunnerPlanCache.ContainsKey($cacheKey)) {
+        return $script:SelfTestRunnerPlanCache[$cacheKey]
+    }
     $runnerPath = Join-Path $PSScriptRoot 'run-script-selftests.ps1'
     $pwsh = (Get-Process -Id $PID).Path
     $arguments = @('-NoProfile', '-NonInteractive', '-File', $runnerPath, '-Plan', '-RepoRoot', $RepoRoot)
@@ -417,7 +426,9 @@ function Get-SelfTestRunnerPlan {
     if ($LASTEXITCODE -ne 0) {
         throw ([string](($output | ForEach-Object { [string]$_ }) -join "`n"))
     }
-    return ((($output | ForEach-Object { [string]$_ }) -join "`n") | ConvertFrom-Json)
+    $plan = ((($output | ForEach-Object { [string]$_ }) -join "`n") | ConvertFrom-Json)
+    $script:SelfTestRunnerPlanCache[$cacheKey] = $plan
+    return $plan
 }
 
 # Parse the queue-runner -SelfTest* switches through the shared runner and
@@ -694,17 +705,13 @@ function Invoke-ScriptSelfTests {
         [string]$RepoRoot,
         [string]$ScriptDir,
         [int]$Throttle = 3,
-        [switch]$Sequential,
-        [int]$TimeoutSeconds = 600,
-        [string]$LogRoot = ''
+        [switch]$Sequential
     )
 
     $runnerPath = Join-Path $ScriptDir 'run-script-selftests.ps1'
     $pwsh = (Get-Process -Id $PID).Path
     $arguments = @('-NoProfile', '-NonInteractive', '-File', $runnerPath,
-        '-RepoRoot', $RepoRoot, '-Throttle', [string]$Throttle,
-        '-TimeoutSeconds', [string]$TimeoutSeconds)
-    if ($LogRoot) { $arguments += @('-LogRoot', $LogRoot) }
+        '-RepoRoot', $RepoRoot, '-Throttle', [string]$Throttle)
     if ($Sequential) { $arguments += '-Sequential' }
     if (-not [bool]$Plan.RunPSScriptAnalyzer) { $arguments += '-SkipPSScriptAnalyzer' }
     & $pwsh @arguments
@@ -1142,8 +1149,16 @@ function Invoke-GateSelfTests {
     )
     if ($null -ne $scriptPlan) {
         $planSwitches = @($scriptPlan.RequiredQueueRunnerSwitches)
+        $planAllSwitches = @($scriptPlan.QueueRunnerSwitches)
         $missingSwitches = @($requiredSwitches | Where-Object { $planSwitches -notcontains $_ })
-        Assert-Gate 'script-plan-queue-switches' ($missingSwitches.Count -eq 0) ("missing runner switches: " + ($missingSwitches -join ', '))
+        $extraSwitches = @($planSwitches | Where-Object { $requiredSwitches -notcontains $_ })
+        $extraAllSwitches = @($planAllSwitches | Where-Object { $requiredSwitches -notcontains $_ })
+        Assert-Gate 'script-plan-queue-switches' (
+            $planSwitches.Count -eq $requiredSwitches.Count -and
+            $planAllSwitches.Count -eq $requiredSwitches.Count -and
+            $missingSwitches.Count -eq 0 -and $extraSwitches.Count -eq 0 -and
+            $extraAllSwitches.Count -eq 0
+        ) ("missing runner switches: " + ($missingSwitches -join ', ') + "; extra: " + ($extraSwitches -join ', ') + "; all=$($planAllSwitches.Count) required=$($planSwitches.Count)")
         $expectedCommands = @(
             @{ Script = 'scripts/test.ps1'; Switch = '-SelfTestJobTimeout' },
             @{ Script = 'scripts/run-test-binaries.ps1'; Switch = '-SelfTest' },
@@ -1189,16 +1204,23 @@ function Invoke-GateSelfTests {
         Assert-Gate 'script-plan-psscriptanalyzer' ([bool]$scriptPlan.RunPSScriptAnalyzer) 'the script self-test plan must run PSScriptAnalyzer'
         $runnerPlan = Get-SelfTestRunnerPlan -RepoRoot $RepoRoot
         $runnerSwitchList = @($runnerPlan.QueueRunnerSwitches)
-        $gateSwitchList = @($scriptPlan.QueueRunnerSwitches)
+        $runnerRequiredSwitchList = @($runnerPlan.RequiredQueueRunnerSwitches)
+        $expectedCommandList = @($expectedCommands | ForEach-Object { "$($_.Script)|$($_.Switch)" })
         $runnerCommandList = @($runnerPlan.Commands | ForEach-Object { "$([string]$_.Script)|$([string]$_.Switch)" })
-        $gateCommandList = @($planCommands | ForEach-Object { "$([string]$_.Script)|$([string]$_.Switch)" })
-        $runnerCommandsMatch = ($runnerCommandList.Count -eq $gateCommandList.Count) -and
-            (@($runnerCommandList | Where-Object { $gateCommandList -notcontains $_ }).Count -eq 0)
+        $runnerMissingCommands = @($expectedCommandList | Where-Object { $runnerCommandList -notcontains $_ })
+        $runnerExtraCommands = @($runnerCommandList | Where-Object { $expectedCommandList -notcontains $_ })
+        $runnerMissingSwitches = @($requiredSwitches | Where-Object { $runnerSwitchList -notcontains $_ })
+        $runnerExtraSwitches = @($runnerSwitchList | Where-Object { $requiredSwitches -notcontains $_ })
+        $runnerRequiredMissing = @($requiredSwitches | Where-Object { $runnerRequiredSwitchList -notcontains $_ })
         Assert-Gate 'script-plan-runner-parity' (
-            (Test-StringArrayEqual $runnerSwitchList $gateSwitchList) -and
-            $runnerCommandsMatch -and
-            (@($runnerPlan.RequiredQueueRunnerSwitches).Count -eq @($scriptPlan.RequiredQueueRunnerSwitches).Count)
-        ) "runner switches=$($runnerSwitchList -join ','), gate switches=$($gateSwitchList -join ','), runner commands=$($runnerCommandList.Count), gate commands=$($gateCommandList.Count)"
+            $runnerSwitchList.Count -eq $requiredSwitches.Count -and
+            $runnerRequiredSwitchList.Count -eq $requiredSwitches.Count -and
+            $runnerMissingSwitches.Count -eq 0 -and $runnerExtraSwitches.Count -eq 0 -and
+            $runnerRequiredMissing.Count -eq 0 -and
+            $runnerCommandList.Count -eq $expectedCommandList.Count -and
+            $runnerMissingCommands.Count -eq 0 -and $runnerExtraCommands.Count -eq 0 -and
+            [bool]$runnerPlan.RunPSScriptAnalyzer
+        ) "runner switches=$($runnerSwitchList -join ','); missing switches=$($runnerMissingSwitches -join ','); extra switches=$($runnerExtraSwitches -join ','); runner commands=$($runnerCommandList.Count), expected=$($expectedCommandList.Count); missing commands=$($runnerMissingCommands -join ','); extra commands=$($runnerExtraCommands -join ',')"
     }
     $badRunner = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-bad-runner-' + [guid]::NewGuid().ToString('N') + '.ps1')
     try {

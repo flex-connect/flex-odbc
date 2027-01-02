@@ -359,10 +359,6 @@ function Invoke-FixtureFreezeSelfTests {
         GIT_CONFIG_COUNT = '1'; GIT_CONFIG_KEY_0 = 'core.autocrlf'; GIT_CONFIG_VALUE_0 = 'false'
     }
     $savedGitEnv = @{}
-    foreach ($name in $gitEnv.Keys) {
-        $savedGitEnv[$name] = [Environment]::GetEnvironmentVariable($name)
-        [Environment]::SetEnvironmentVariable($name, $gitEnv[$name])
-    }
 
     function New-TestRepo([string]$Name) {
         $repo = Join-Path $temp $Name
@@ -409,6 +405,10 @@ function Invoke-FixtureFreezeSelfTests {
     }
 
     try {
+        foreach ($name in $gitEnv.Keys) {
+            $savedGitEnv[$name] = [Environment]::GetEnvironmentVariable($name)
+            [Environment]::SetEnvironmentVariable($name, $gitEnv[$name])
+        }
         # --- clean ----------------------------------------------------------
         $repo = New-TestRepo 'clean'
         $fixture = Add-TestCommit $repo 'sdk/fixture.txt' 'fixture' 'fixture commit'

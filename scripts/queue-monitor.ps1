@@ -1388,11 +1388,11 @@ function Invoke-MonitorSelfTests {
         GIT_CONFIG_COUNT = '1'; GIT_CONFIG_KEY_0 = 'core.autocrlf'; GIT_CONFIG_VALUE_0 = 'false'
     }
     $savedGitEnv = @{}
-    foreach ($name in $gitEnv.Keys) {
-        $savedGitEnv[$name] = [Environment]::GetEnvironmentVariable($name)
-        [Environment]::SetEnvironmentVariable($name, $gitEnv[$name])
-    }
     try {
+        foreach ($name in $gitEnv.Keys) {
+            $savedGitEnv[$name] = [Environment]::GetEnvironmentVariable($name)
+            [Environment]::SetEnvironmentVariable($name, $gitEnv[$name])
+        }
         # --- managed-lanes ---------------------------------------------------
         $both = @(Get-MonitorManagedLanes 0)
         Assert-MonitorEqual $both.Count 2 'managed-lanes' 'no -Lane manages both lanes'
