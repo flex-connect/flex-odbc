@@ -1,8 +1,8 @@
 ---
 id: CI033-ci-speedup-followups
 kind: issue
-state: open
-status_text: open (2027-01-02)
+state: resolved
+status_text: resolved (2027-01-02)
 title: CI speedup follow-ups: overlap Rust tests tail steps, combine Build (debug) setup DLL build, investigate flex_odbc_server flake
 date: 2027-01-02
 track: ci
@@ -21,4 +21,6 @@ updated: 2027-01-02
 - Expected: the tail steps overlap the unit test wave or each other without changing coverage or env isolation; Build (debug) compiles the setup DLL in the same cargo invocation as the harness/perf/sample/client-simulator packages without changing the staged artifacts; the `flex_odbc_server` flake is reproduced and fixed or documented; gate assertions and docs match.
 - Needed: update `ci.yml` (`unit_test`, `build_debug`), `scripts/gate.ps1` assertions and self-tests, docs, and frozen specs; record the flake cause.
 - Related held follow-up: move the deps cache save (`save-deps: 'true'`) from `build_debug` to `build_release`; held because Build (release) was slower on run 53252687807.
+- Flake: flex_odbc_server failed once in main CI run 53309881736 (exit 101, 15.0 s) and passed on the serial retry (11.8 s; 111 tests, ~10-11.5 s single-threaded). Local reproduction attempts (39 full binary runs, 24 connected_session runs, 32 activity-restart runs including under build/test load) all passed. Best-supported hypothesis: under throttle-3 wave CPU contention a real-timer window closes late in the run, strongest candidate connected_session_activity_resets_the_connected_idle_timer (200 ms cap with ~100 ms slack), then reap_finished_tasks_removes_only_completed_entries (50 ms), idle_channel_is_closed_and_cleaned_up (100 ms), and the 100 ms call-deadline tests; documented here; a deterministic-wait fix in crates/flex-odbc-server/src/tests.rs is deferred because that file is outside this task's touches.
+- Resolved (2027-01-02): unit_test runs the perf DLL parity, proto schema compatibility guard, and TLS 307 commands concurrently in one pwsh tail step after Unit tests and the elevated-runner assert, each with its own process environment and any-failure exit; build_debug builds flex-odbc-setup with the harness, perf, Rust sample, and client simulator in one cargo invocation with the staged artifacts unchanged; the flex_odbc_server flake is documented above; gate assertions (ci-unit-tests-tail-overlap, ci-build-debug-single-rust-build, ci033-server-flake-documented) and docs updated.
 - Landed in: PR #1248 (item stays open for the follow-up work)

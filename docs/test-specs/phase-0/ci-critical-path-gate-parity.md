@@ -164,6 +164,11 @@ Out of scope:
   `target\debug\flex-odbc-mock-sidecar.exe` and `artifacts\flex_odbc_test.dll`
   to `target\test-dll\debug\flex_odbc.dll` before the DACL step, so the
   client-simulator tests load the staged binaries without a cargo rebuild.
+- CI033 update: `Perf DLL transport parity`, `Proto schema compatibility
+  guard`, and `TLS 307 tests` now run concurrently in one `pwsh` tail step
+  after `Unit tests` and `Assert an elevated runner`, before `Remove any
+  leftover test CA`; each child gets only its own process environment
+  (`FLEX_ODBC_DLL`, `PROTO_COMPAT_BASE`, `FLEX_ODBC_REAL_TLS`).
 - Rationale (note 2027-01-01: the cache key now hashes `Cargo.lock`, every
   `Cargo.toml`, and `rust-toolchain.toml`; note 2027-01-02 CI032: the debug
   key is `cargo-debug-<lock/manifest/toolchain hash>-<source hash>` over
@@ -322,7 +327,9 @@ CI1-CI11 cases (existing, updated where needed):
   commands, `Perf DLL transport parity`/`FLEX_ODBC_DLL`/
   `artifacts\flex_odbc_test.dll`/the `dll_transport_parity` command, and the
   kept workspace guard, DACL, schema guard, elevated-runner assert, and CA
-  cleanup steps; no `perf_tests` job exists.
+  cleanup steps; no `perf_tests` job exists. CI033: the three tail commands
+  share one `pwsh` step (asserted by `ci-unit-tests-tail-overlap`) and the
+  check accepts the `KEY = value` child-process env form.
 - `ci-jobs-timeout-minutes`: every job block under `jobs:` has
   `timeout-minutes: <int>`; `changes` is 1; `samples_rust`/`samples_csharp`/
   `samples_java` are 5; `queue_runner_selftest` is 10.

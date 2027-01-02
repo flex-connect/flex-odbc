@@ -282,7 +282,9 @@ by the tester. Hermetic: reads repository files only.
   with no separate harness+perf build, no separate
   `cargo build -p flex-odbc-rust-sample`, no separate
   `cargo build -p client-simulator`, no `Build Rust sample sidecar` step, and
-  stages `client-simulator.exe`.
+  stages `client-simulator.exe`. CI033: the same invocation also builds
+  `-p flex-odbc-setup` (five packages, no separate `Build debug setup DLL`
+  step), with the test-DLL and dm-proxy builds and staged artifacts unchanged.
 - `ci-e2e-no-rust` (CI032): `client-simulator` has no `install-rust`, no
   `cargo-cache`, no `actions/cache`, no `dtolnay/rust-toolchain`, and no cargo
   command; it keeps `needs: [build_debug, build_release]`, downloads both

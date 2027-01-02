@@ -286,18 +286,16 @@ jobs:
       - name: Build test DLL
         run: cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
 
-      # Debug setup DLL for the developer bundle.
-      - name: Build debug setup DLL
-        run: cargo build -p flex-odbc-setup
-
       # The crate's bins are the harness, the mock sidecar, and the stub setup
       # provider; the Rust sample sidecar and client simulator ship in the
-      # debug artifact for the sample and E2E jobs. ADR 0016 decision 6: build
-      # the benchmark crate in the same invocation so all packages share one
-      # feature union and the tonic/tokio stack compiles once. The client
-      # simulator adds only sdk-internals to the harness's feature set.
-      - name: Build test-harness, perf benchmark, Rust sample sidecar, and client simulator
-        run: cargo build -p flex-odbc-test-harness -p flex-odbc-perf -p flex-odbc-rust-sample -p client-simulator
+      # debug artifact for the sample and E2E jobs. The debug setup DLL for
+      # the developer bundle joins the same invocation (CI033). ADR 0016
+      # decision 6: build the benchmark crate in the same invocation so all
+      # packages share one feature union and the tonic/tokio stack compiles
+      # once. The client simulator adds only sdk-internals to the harness's
+      # feature set.
+      - name: Build debug setup package, test-harness, perf benchmark, Rust sample sidecar, and client simulator
+        run: cargo build -p flex-odbc-setup -p flex-odbc-test-harness -p flex-odbc-perf -p flex-odbc-rust-sample -p client-simulator
 
       # The Driver Manager call tracer ships in the debug artifact for the
       # developer bundle; tools/dm-proxy is a standalone workspace.
@@ -658,20 +656,6 @@ jobs:
       - name: Unit tests
         run: .\scripts\run-test-binaries.ps1 -Package 'flex-odbc','flex-odbc-proto','flex-odbc-server','flex-odbc-setup','flex-odbc-test-support','flex-odbc-perf','client-simulator'
 
-      # Report::java_h2_baseline_is_valid runs in the flex-odbc-perf lib test.
-      # The remaining ignored perf test is the DLL-trust-roots parity check;
-      # it needs the ADR 0008 decision 11 test DLL, staged as flex_odbc_test.dll
-      # by Build (debug), and FLEX_ODBC_DLL pointed at it.
-      - name: Perf DLL transport parity
-        env:
-          FLEX_ODBC_DLL: ${{ github.workspace }}\artifacts\flex_odbc_test.dll
-        run: cargo test -p flex-odbc-perf --test mock_acceptance dll_transport_parity -- --ignored --test-threads=1
-
-      - name: Proto schema compatibility guard
-        env:
-          PROTO_COMPAT_BASE: origin/main
-        run: cargo test -p flex-odbc-proto --test schema_compat -- --test-threads=1
-
       # GH-runner-only tier: the test installs a temporary test CA in
       # Cert:\LocalMachine\Root, so it never runs in the hermetic default gate.
       # It reuses the flex-odbc lib test binary compiled by Unit tests (host).
@@ -686,11 +670,51 @@ jobs:
               throw "the TLS 307 tests require an elevated runner to install a temporary root certificate"
           }
 
-      - name: TLS 307 tests
+      # Report::java_h2_baseline_is_valid runs in the flex-odbc-perf lib test.
+      # The remaining ignored perf test is the DLL-trust-roots parity check;
+      # it needs the ADR 0008 decision 11 test DLL, staged as flex_odbc_test.dll
+      # by Build (debug), and FLEX_ODBC_DLL pointed at it. CI033: the three tail
+      # checks run concurrently in one pwsh step. Each Start-Job child is its
+      # own pwsh process, so it receives only its own environment variable, and
+      # the step fails after reporting all three if any child fails.
+      - name: Perf DLL transport parity, Proto schema compatibility guard, and TLS 307 tests
         shell: pwsh
-        env:
-          FLEX_ODBC_REAL_TLS: "1"
-        run: cargo test -p flex-odbc --lib winhttp_does_not_follow_a_307 -- --ignored --test-threads=1
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $workspace = "${{ github.workspace }}"
+          $tailJobs = @(
+              Start-Job -Name 'Perf DLL transport parity' -ArgumentList $workspace -ScriptBlock {
+                  param($workspace)
+                  Set-Location -LiteralPath $workspace
+                  $env:FLEX_ODBC_DLL = Join-Path $workspace 'artifacts\flex_odbc_test.dll'
+                  cargo test -p flex-odbc-perf --test mock_acceptance dll_transport_parity -- --ignored --test-threads=1
+                  if ($LASTEXITCODE -ne 0) { throw "cargo test exited with $LASTEXITCODE" }
+              }
+              Start-Job -Name 'Proto schema compatibility guard' -ArgumentList $workspace -ScriptBlock {
+                  param($workspace)
+                  Set-Location -LiteralPath $workspace
+                  $env:PROTO_COMPAT_BASE = 'origin/main'
+                  cargo test -p flex-odbc-proto --test schema_compat -- --test-threads=1
+                  if ($LASTEXITCODE -ne 0) { throw "cargo test exited with $LASTEXITCODE" }
+              }
+              Start-Job -Name 'TLS 307 tests' -ArgumentList $workspace -ScriptBlock {
+                  param($workspace)
+                  Set-Location -LiteralPath $workspace
+                  $env:FLEX_ODBC_REAL_TLS = '1'
+                  cargo test -p flex-odbc --lib winhttp_does_not_follow_a_307 -- --ignored --test-threads=1
+                  if ($LASTEXITCODE -ne 0) { throw "cargo test exited with $LASTEXITCODE" }
+              }
+          )
+          $failed = @()
+          foreach ($job in $tailJobs) {
+              Wait-Job -Job $job | Out-Null
+              Receive-Job -Job $job -ErrorAction Continue
+              if ($job.State -ne 'Completed') { $failed += $job.Name }
+              Remove-Job -Job $job -Force
+          }
+          if ($failed.Count -gt 0) {
+              throw "tail test checks failed: $($failed -join ', ')"
+          }
 
       # The test removes its own CA in a drop guard; this covers an aborted run.
       - name: Remove any leftover test CA
