@@ -10,7 +10,7 @@ priority: low
 effort: M
 rationale: WFL117 landed the per-task mailbox, but leftover folders, manual cleanup, Windows id collisions, severity checks, and message-field structure were deferred so the first mailbox landing could stay limited.
 evidence: `scripts/queue-runner/queue-store.ps1:581-624`, `scripts/queue-runner/queue-store.ps1:940-948`, `docs/tracking/items/2027-01/WFL117-coder-tester-reviewer-mailbox.md`
-action: implement the deferred mailbox follow-ups listed in Needed, without changing the WFL117 after-measurement close condition.
+action: implement the deferred mailbox follow-ups listed in Needed.
 summary: finish the deferred mailbox follow-ups from WFL117: reused-id leftovers, manual -Done and -Remove cleanup, trailing-dot and reserved-name Windows id collisions, stricter severity validation, and separate attempt, round, and in_reply_to fields with tighter size definitions.
 source: PR #1236 review follow-up (2027-01-02)
 updated: 2027-01-02
@@ -27,8 +27,9 @@ updated: 2027-01-02
   separate `attempt`, `round`, and `in_reply_to` fields, and `size`
   definitions are still loose. The existing `refs` field already links
   commits and replies.
-- Expected: those follow-ups are tracked separately from WFL117. WFL117
-  stays open only for the after measurement of architect prompt tokens.
+- Expected: those follow-ups are tracked separately from WFL117. WFL117 is
+  resolved; the operator dropped the after measurement of architect prompt
+  tokens.
 - Needed: clean leftover mailbox folders when a task id is reused after a
   failed cleanup; run mailbox cleanup on manual `-Done` and `-Remove`;
   reject or disambiguate trailing-dot and reserved-name Windows task ids;

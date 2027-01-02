@@ -1,8 +1,8 @@
 ---
 id: WFL117-coder-tester-reviewer-mailbox
 kind: issue
-state: open
-status_text: open (2027-01-02, mailbox runner and docs landed in PR #1236; after measurement still open; deferred follow-ups moved to WFL118)
+state: resolved
+status_text: resolved (2027-01-02, PR #1236; after measurement dropped by operator; deferred follow-ups in WFL118)
 title: coder, tester, and reviewer exchange messages through the architect's context; use a file-based per-task mailbox instead
 date: 2027-01-01
 track: workflow
@@ -56,7 +56,7 @@ updated: 2027-01-02
   re-review.
 - Non-goal: true peer-to-peer messaging (the Claude Code experimental agent
   teams mode), because it would bypass the architect checkpoint.
-- Landed in: PR #1236 (item stays open for the after measurement)
+- Landed in: PR #1236
 - Progress (2027-01-02): defined the per-task mailbox
   `.local/queue/tasks/<id>/msgs/` and the structured message format (`from`,
   `to`, `type`: `spec-defect` | `revision` | `finding` | `fix` | `decision`,
@@ -68,18 +68,15 @@ updated: 2027-01-02
   findings persist through `scripts/queue-runner/persist-reviewer-mailbox.ps1` so the
   reviewer stays read-only. Briefs carry the mailbox instructions and the
   reviewer-fix ownership rule. Selftests cover folder lifecycle, persist
-  allow/deny, briefs, and docs. The item stays open: `.claude/agents/` and
-  the persist hook are operator-only, and the after measurement has not run.
+  allow/deny, briefs, and docs. The mailbox agent docs and hooks are applied
+  (`.claude/agents/`, `.claude/settings.json`).
 - Measurement (2027-01-02): before, from the WFL104 usage-model analysis for
   Dec 28-31, the main agent (architect) used 69.1% of prompt tokens (1,064M
   usage-total vs 3,298M usage-model prompt tokens). That 69.1% figure is the
-  before baseline only. After: not yet measurable because no task has run
-  under the mailbox workflow; measure architect prompt tokens per task from
-  `usage-model` logs after the first tasks run under it.
-- Follow-up: take the after measurement from `usage-model` logs after the
-  first tasks run under the mailbox workflow and compare the architect
-  prompt-token share against the 69.1% baseline (Dec 28-31, 1,064M of
-  3,298M).
+  before baseline only. After: the operator dropped the after measurement.
 - Operator follow-up: the mailbox agent docs and hooks are applied. Keep
   `block-reviewer-writes.mjs` denying reviewer writes.
 - Related: WFL118 holds the deferred mailbox follow-ups.
+- Resolved (2027-01-02): mailbox runner, agent docs, briefs, and hooks landed
+  in PR #1236; the operator dropped the after measurement; deferred
+  follow-ups are tracked in WFL118.
