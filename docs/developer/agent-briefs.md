@@ -20,8 +20,8 @@ named `NNNN-<from>-<type>.md`. Each message file carries `from`, `to`,
 `refs` (file:line and commit); findings also carry `severity` and `size`
 (`trivial`, `small`, or `normal`). The architect writes `decision` messages
 and passes only the message file paths and its decisions to the next agent.
-Each subagent returns a short summary: status, mailbox paths, and a one-line
-outcome.
+Coder and tester return status, mailbox paths, and a one-line outcome.
+The reviewer final message is status, count, security, and outcome.
 
 The reviewer never applies fixes and stays read-only. Full `mailbox`
 finding blocks go in an earlier assistant message. Tool calls after that
@@ -143,8 +143,7 @@ Run the D3 gate once with PowerShell (`.\scripts\gate.ps1`; not once per
 finding) and the replay CLI
 (--library --replay --sidecar "<mock>"); expected: <passed> passed,
 <pending> pending, 0 failed. Skip the full gate only when the architect says
-the coder's green gate covers this exact tree and you change nothing; after
-any fix you make, run the full gate yourself.
+the coder's green gate covers this exact tree and you change nothing.
 Do not edit, commit, push, or merge. Stay read-only: do not write mailbox
 files. Put full mailbox finding blocks in an earlier assistant message
 (from, to, type: finding, refs file:line and commit, severity, size:

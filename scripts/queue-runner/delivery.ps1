@@ -1121,7 +1121,7 @@ function Invoke-ArchitectConflictRepair([string]$TaskId, [string]$PrNumber, [str
             [void](Restore-LaneBranchTip $branch $preMergeTip)
             return [pscustomobject]@{ Ok = $false; Reason = ('push failed: {0}' -f $firstPushError) }
         }
-        $brief = Build-ArchitectConflictRepairBrief $task $PrNumber $briefPaths $replaySource ([string]$known.Excerpt) $combine
+        $brief = Build-ArchitectConflictRepairBrief $task $PrNumber $briefPaths $replaySource ([string]$known.Excerpt) $combine $script:QueuePath
         if (-not (Test-ArchitectConflictRepairBrief $brief)) {
             [void](Restore-LaneBranchTip $branch $preMergeTip)
             return [pscustomobject]@{ Ok = $false; Reason = 'conflict-repair brief is not the task-architect delivery-repair brief' }

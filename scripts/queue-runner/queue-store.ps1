@@ -855,11 +855,15 @@ function Get-SubagentTranscriptAssistantTexts([string]$TranscriptPath) {
         if (-not $line.Trim()) { continue }
         try { $row = $line | ConvertFrom-Json } catch { continue }
         $role = ''
-        if ($row.PSObject.Properties['type']) { $role = [string]$row.type }
+        $rowType = ''
+        $isMeta = $false
+        if ($row.PSObject.Properties['type']) { $rowType = [string]$row.type; $role = $rowType }
         if (-not $role -and $row.PSObject.Properties['role']) { $role = [string]$row.role }
         if ($row.PSObject.Properties['message'] -and $row.message -and $row.message.PSObject.Properties['role']) {
             $role = [string]$row.message.role
         }
+        if ($row.PSObject.Properties['isMeta'] -and $row.isMeta) { $isMeta = $true }
+        if ($row.PSObject.Properties['message'] -and $row.message -and $row.message.PSObject.Properties['isMeta'] -and $row.message.isMeta) { $isMeta = $true }
         $text = ''
         $content = $null
         $toolResult = $false
@@ -880,13 +884,18 @@ function Get-SubagentTranscriptAssistantTexts([string]$TranscriptPath) {
             $text = ($parts -join "`n")
         }
         if ($row.PSObject.Properties['type'] -and [string]$row.type -eq 'tool_result') { $toolResult = $true }
-        $messages.Add([pscustomobject]@{ Role = $role; Text = $text; ToolResult = $toolResult })
+        $messages.Add([pscustomobject]@{ Role = $role; Text = $text; ToolResult = $toolResult; IsMeta = $isMeta; RowType = $rowType })
     }
     $lastUser = -1
     for ($i = 0; $i -lt $messages.Count; $i++) {
-        # Claude Code stores tool results as user-role tool_result rows.
-        # A new review round starts only at a real prompt or resume.
-        if ($messages[$i].Role -eq 'user' -and -not $messages[$i].ToolResult) { $lastUser = $i }
+        # Claude Code stores tool results as user-role tool_result rows and
+        # injects isMeta or system rows. A new review round starts only at a
+        # real prompt or resume message.
+        if ($messages[$i].Role -ne 'user') { continue }
+        if ($messages[$i].ToolResult -or $messages[$i].IsMeta) { continue }
+        if ($messages[$i].RowType -and $messages[$i].RowType -ne 'user') { continue }
+        if (-not $messages[$i].Text) { continue }
+        $lastUser = $i
     }
     $texts = @()
     for ($i = $lastUser + 1; $i -lt $messages.Count; $i++) {

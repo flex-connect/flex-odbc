@@ -102,19 +102,8 @@ the reviewer's findings through mailbox files; pass the message path, not
 the full text.
 ```
 
-Add after the `Keep your context small` bullet:
-
-```text
-- Mailbox: give each subagent the absolute path of
-  `.local/queue/tasks/<id>/msgs/`. Pass only message file paths and your
-  decisions. Require a short return summary: status, mailbox paths, and a
-  one-line outcome. The persist hook writes reviewer findings from
-  `agent_transcript_path` with `scripts/persist-reviewer-mailbox.ps1`.
-  Immediately when each reviewer returns, read
-  `review-persist-<agent-type>.json` for that reviewer before
-  checkpointing reviewer-done. Retries and resumes keep existing mailbox
-  messages.
-```
+The current committed architect file still needs the remaining edits in
+`Remaining .claude edits` below.
 
 ## task-coder.md
 
@@ -316,3 +305,58 @@ fails and does not write a worktree mailbox.
 
 If a lane worktree cannot read the primary `.local/queue` folder, add that
 folder to `additionalDirectories` in local settings.
+
+A background Agent call returns `status: async_launched` before the
+reviewer finishes. A resumed reviewer may return through `SendMessage`.
+In those cases the architect reads `review-persist-<agent-type>.json`
+directly when the reviewer result arrives.
+
+## Remaining .claude edits
+
+The owner already applied the earlier mailbox snippets. These remaining
+edits are against the current committed `.claude/agents/task-architect.md`
+only. Do not grant the reviewer `Write`.
+
+Replace this exact text:
+
+```text
+- Keep your context small: use the agents' 40-line reports and artifacts on
+  disk. Never paste full logs, diffs, or baseline JSON into your context.
+```
+
+with:
+
+```text
+- Keep your context small: use the agents' short summaries and artifacts on
+  disk. Never paste full logs, diffs, or baseline JSON into your context.
+```
+
+Replace this exact text:
+
+```text
+- Mailbox: give each subagent the absolute path of
+  `.local/queue/tasks/<id>/msgs/`. Pass only message file paths and your
+  decisions. Require a short return summary: status, mailbox paths, and a
+  one-line outcome. The persist hook writes reviewer findings from
+  `agent_transcript_path` with `scripts/persist-reviewer-mailbox.ps1`.
+  Immediately when each reviewer returns, read
+  `review-persist-<agent-type>.json` for that reviewer before
+  checkpointing reviewer-done. Retries and resumes keep existing mailbox
+  messages.
+```
+
+with:
+
+```text
+- Mailbox: give each subagent the exact absolute mailbox path supplied in
+  this brief. Do not construct `.local/queue/tasks/<id>/msgs/` yourself.
+  Pass only message file paths and your decisions. Coder and tester return
+  status, mailbox paths, and a one-line outcome. The reviewer final message
+  is status, count, security, and outcome. The persist hook writes reviewer
+  findings from `agent_transcript_path` with
+  `scripts/persist-reviewer-mailbox.ps1`. Immediately when each reviewer
+  returns, read `review-persist-<agent-type>.json` for that reviewer before
+  checkpointing reviewer-done. For a background or resumed reviewer, read
+  that receipt directly when the reviewer result arrives. Retries and
+  resumes keep existing mailbox messages.
+```
