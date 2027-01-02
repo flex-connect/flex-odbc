@@ -1,8 +1,8 @@
 ---
 id: WFL116-backlog-dashboard-category-id-scan
 kind: issue
-state: open
-status_text: open (2027-01-01)
+state: resolved
+status_text: resolved (2027-01-01, task WFL116-backlog-dashboard-category-id-scan)
 title: backlog dashboard scan does not recognize category-code item IDs
 date: 2027-01-01
 track: workflow
@@ -25,3 +25,8 @@ updated: 2027-01-01
   (`<CODE><NNN>-<slug>`) and reads the item date from frontmatter.
 - Needed: update `_DEF_ID_RE`, `_age_days`, and the self-test fixtures in
   `tools/backlog-dashboard/backlog_scan.py` and `server.py`.
+- Resolved (2027-01-01, task WFL116-backlog-dashboard-category-id-scan):
+  `_DEF_ID_RE` matches category-code item IDs (and the legacy DEF form),
+  `_age_days` reads the frontmatter `date` field, and the `backlog_scan.py`
+  and `server.py` self-test fixtures use category-code IDs with an
+  open-task-resolved case and a frontmatter-date age check.
