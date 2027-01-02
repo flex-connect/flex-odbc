@@ -1393,35 +1393,26 @@ function Invoke-GateSelfTests {
     $testRunnerText = ''
     if (Test-Path -LiteralPath $testRunnerPath) { $testRunnerText = Get-Content -Raw -LiteralPath $testRunnerPath }
     $testScriptText = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot 'scripts\test.ps1')
-    # Serial-tail selection rule: known-flaky timing and tight elapsed-time
-    # bounds run serially; generous 60 s waits stay in the parallel wave.
-    # Every timing-sensitive target must stay in the runner's serial-tail list.
-    $requiredTailTargets = @(
-        'flex_odbc',
-        'launch', 'timeouts', 'connect', 'catalog_type_info', 'statement_attributes',
-        'auth_abi', 'auth_certificate_abi', 'auth_integrated_abi', 'multi_driver_key',
-        'teardown_deadline', 'ipc_deadline', 'cancel', 'grpc_conformance',
-        'grpc_idle_reuse', 'transport_runtime', 'oauth_flows', 'auth_wire',
-        'server_bounds', 'server_preauth_cap', 'setup_provider',
-        'setup_schema_enumeration', 'connection_browse_connect',
-        'statement_get_type_info', 'statement_more_results', 'statement_set_pos',
-        'stmt_state_conformance', 'async_execution', 'launch_material_channel'
+    # One throttle-3 wave runs every binary; failed binaries are retried
+    # serially at throttle 1. The runner keeps no maintained target lists, and
+    # every job gets its own FLEX_ODBC_OAUTH_CACHE_ROOT.
+    $runnerForbidden = @(
+        'SerialTailTargets', 'SlowFirstTargets', 'AuthCacheRootTargets',
+        'Select-SerialTailBinaries', 'Assert-AuthCacheRootTargets',
+        'Get-OrderedParallelBinaries', '-SerialTail'
     )
-    $tailBlockMatch = [regex]::Match($testRunnerText, '(?s)\$script:SerialTailTargets\s*=\s*\[ordered\]@\{(.*?)\r?\n\}')
-    $tailBlock = if ($tailBlockMatch.Success) { $tailBlockMatch.Groups[1].Value } else { '' }
-    $tailTargetsOk = ($tailBlock.Length -gt 0) -and
-        (@($requiredTailTargets | Where-Object { $tailBlock -notmatch ("['`"]" + [regex]::Escape($_) + "['`"]") }).Count -eq 0)
+    $runnerAbsentOk = (@($runnerForbidden | Where-Object { $testRunnerText.Contains($_) }).Count -eq 0)
     $runnerWiringOk = ($testRunnerText -match '\[int\]\$Throttle\s*=\s*3') -and
         ($testRunnerText -match '\[switch\]\$SelfTest') -and
         ($testRunnerText -match 'function Assert-NoDocTests') -and
-        ($testRunnerText -match 'function Assert-AuthCacheRootTargets') -and
-        ($testRunnerText -match 'function Select-SerialTailBinaries') -and
-        $testRunnerText.Contains('Serial-tail selection rule:') -and
+        $testRunnerText.Contains("environment['FLEX_ODBC_OAUTH_CACHE_ROOT'] = `$cacheRoot") -and
+        $testRunnerText.Contains('PASS (serial retry)') -and
+        ($testRunnerText -match 'Invoke-BinaryWave -Jobs \$retryJobs -Throttle 1') -and
         ($testScriptText -match '\[int\]\$Throttle\s*=\s*3') -and
         $testScriptText.Contains('run-test-binaries.ps1') -and
         $testScriptText.Contains('PackageTimeoutSeconds') -and
         $testScriptText.Contains('HarnessTimeoutSeconds')
-    Assert-Gate 'test-runner-wiring' ($tailTargetsOk -and $runnerWiringOk) ("serial tail targets=$tailTargetsOk; runner wiring=$runnerWiringOk")
+    Assert-Gate 'test-runner-wiring' ($runnerAbsentOk -and $runnerWiringOk) ("removed lists and options absent=$runnerAbsentOk; runner wiring=$runnerWiringOk")
 
     $ciJobNames = @(Get-CiYamlJobNames $ciText)
     $missingTimeout = @()

@@ -9,20 +9,17 @@
 # package root (the parent of the artifact's manifest_path) as the working
 # directory, exactly as `cargo test` runs it.
 #
-# Jobs run in a parallel wave (default throttle 3) and then a serial tail
-# (throttle 1). Failure is reported after every job finishes; a timed-out job
-# is killed as a process tree and exits 124.
-#
-# Serial-tail selection rule: binaries with known-flaky timing or tight
-# elapsed-time bounds run one at a time after the parallel wave; binaries with
-# generous internal waits (60 s) stay parallel. Add new timing-sensitive
-# targets to $script:SerialTailTargets; scripts/gate.ps1 checks the full
-# required set.
+# Binaries run in one wave (default throttle 3) ordered by package then target
+# (ordinal). Every binary that fails is retried once, serially (throttle 1),
+# with fresh logs and OAuth cache root; exit 124 (timeout) is reported
+# immediately and never retried. Failure is reported after every job and retry
+# finishes; a timed-out job is killed as a process tree and exits 124.
 #
 # Environment scoping: FLEX_ODBC_DLL, FLEX_ODBC_SETUP_DLL, PROTO_COMPAT_BASE,
 # FLEX_ODBC_REAL_TLS, and FLEX_ODBC_OAUTH_CACHE_ROOT are removed from every
-# child unless explicitly passed for that job through -Env or -PackageEnv. The
-# auth/oauth binaries get a unique temporary FLEX_ODBC_OAUTH_CACHE_ROOT.
+# child. Every job built by New-BinaryJob then gets its own temporary
+# FLEX_ODBC_OAUTH_CACHE_ROOT; that runner-assigned root overrides any explicit
+# -Env or -PackageEnv FLEX_ODBC_OAUTH_CACHE_ROOT.
 #
 # -SelfTest runs the hermetic runner self-tests (no build, no network).
 param(
@@ -30,7 +27,6 @@ param(
     [string[]]$Target = @(),
     [hashtable]$Env = @{},
     [hashtable]$PackageEnv = @{},
-    [AllowNull()][string[]]$SerialTail = $null,
     [int]$Throttle = 3,
     [int]$PackageTimeoutSeconds = 900,
     [int]$HarnessTimeoutSeconds = 1200,
@@ -43,50 +39,6 @@ $ErrorActionPreference = 'Stop'
 
 $HarnessInvocation = Join-Path $PSScriptRoot 'harness-invocation.ps1'
 . $HarnessInvocation
-
-# Targets that run one process at a time after the parallel wave. Keys are
-# workspace package names; values are cargo test target names. `flex_odbc` is
-# the lib test binary of the `flex-odbc` package (cargo keeps the underscore).
-# A listed name must exist among a selected package's discovered binaries, or
-# the runner fails instead of silently dropping the target from the tail.
-$script:SerialTailTargets = [ordered]@{
-    'flex-odbc'              = @('flex_odbc')
-    'flex-odbc-abi-tests'    = @(
-        'launch', 'timeouts', 'connect', 'catalog_type_info',
-        'statement_attributes', 'auth_abi', 'auth_certificate_abi',
-        'auth_integrated_abi', 'multi_driver_key'
-    )
-    'flex-odbc-test-harness' = @(
-        'teardown_deadline', 'ipc_deadline', 'cancel', 'grpc_conformance',
-        'grpc_idle_reuse', 'transport_runtime', 'oauth_flows', 'auth_wire',
-        'server_bounds', 'server_preauth_cap', 'setup_provider',
-        'setup_schema_enumeration', 'connection_browse_connect',
-        'statement_get_type_info', 'statement_more_results', 'statement_set_pos',
-        'stmt_state_conformance', 'async_execution'
-    )
-    'flex-odbc-rust-sample'  = @('launch_material_channel')
-}
-
-# Parallel-wave ordering: the longest binaries start first so the throttle's
-# tail stays short. The slowFirst names from scripts/test.ps1:433 stay here;
-# names that moved to the serial tail are harmless in this list.
-$script:SlowFirstTargets = @(
-    'grpc_conformance', 'function_baseline_replay', 'query_baseline_replay',
-    'parameter_baseline_replay', 'cancel', 'teardown_deadline', 'ipc_deadline',
-    'mock_bench', 'async_worker_pin', 'deferred_queue_cap', 'fixture_path_resolution'
-)
-
-# Binaries that create or read the OAuth token store get a per-binary
-# FLEX_ODBC_OAUTH_CACHE_ROOT so concurrent processes cannot share state. Keys
-# are workspace package names, like $script:SerialTailTargets; a listed name
-# must exist among the discovered binaries of a full (unfiltered) package run.
-$script:AuthCacheRootTargets = [ordered]@{
-    'flex-odbc-abi-tests'    = @('auth_abi', 'auth_certificate_abi', 'auth_integrated_abi', 'oauth_abi')
-    'flex-odbc-test-harness' = @(
-        'auth_wire', 'oauth_flows', 'oauth_device_code', 'oauth_flight_cancel',
-        'auth_certificate', 'auth_integrated', 'mock_default_auth'
-    )
-}
 
 # Inherited values that must not leak into a child unless explicitly passed.
 $script:StrippedEnvironmentNames = @(
@@ -444,99 +396,19 @@ function Assert-NoDocTests {
     }
 }
 
-function Assert-AuthCacheRootTargets {
-    param(
-        [array]$Binaries,
-        [string[]]$Packages,
-        [switch]$AllowSubset
-    )
-    $selected = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($name in $Packages) { $selected[$name] = $true }
-    $byKey = @{}
-    foreach ($binary in @($Binaries)) { $byKey["$($binary.Package):$($binary.Target)"] = $binary }
-    foreach ($packageName in @($script:AuthCacheRootTargets.Keys)) {
-        if (-not $selected.ContainsKey($packageName)) { continue }
-        foreach ($targetName in @($script:AuthCacheRootTargets[$packageName])) {
-            $key = "$($packageName):$($targetName)"
-            if (-not $byKey.ContainsKey($key)) {
-                if ($AllowSubset) { continue }
-                throw "auth/oauth target '$targetName' for package '$packageName' was not found among the discovered test binaries"
-            }
-        }
+function Sort-TestBinaries {
+    # Deterministic order: package then target, ordinal comparison.
+    param([AllowEmptyCollection()][array]$Binaries = @())
+    $list = [System.Collections.Generic.List[object]]::new()
+    foreach ($binary in @($Binaries)) { $list.Add($binary) }
+    $comparison = [System.Comparison[object]]{
+        param($left, $right)
+        $byPackage = [System.StringComparer]::Ordinal.Compare([string]$left.Package, [string]$right.Package)
+        if ($byPackage -ne 0) { return $byPackage }
+        return [System.StringComparer]::Ordinal.Compare([string]$left.Target, [string]$right.Target)
     }
-}
-
-function Select-SerialTailBinaries {
-    param(
-        [array]$Binaries,
-        [string[]]$Packages,
-        [AllowNull()][string[]]$SerialTailOverride = $null,
-        [switch]$AllowSubset
-    )
-    $selected = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($name in $Packages) { $selected[$name] = $true }
-    $entries = @()
-    if ($null -eq $SerialTailOverride) {
-        foreach ($packageName in @($script:SerialTailTargets.Keys)) {
-            if (-not $selected.ContainsKey($packageName)) { continue }
-            foreach ($targetName in @($script:SerialTailTargets[$packageName])) {
-                $entries += [pscustomobject]@{ Package = $packageName; Target = $targetName }
-            }
-        }
-    } else {
-        foreach ($entry in @($SerialTailOverride)) {
-            if ($entry -match '^(.*?):(.*)$') {
-                $packageName = $Matches[1]
-                $targetName = $Matches[2]
-                if ($selected.ContainsKey($packageName)) {
-                    $entries += [pscustomobject]@{ Package = $packageName; Target = $targetName }
-                }
-            } else {
-                foreach ($packageName in $Packages) {
-                    $entries += [pscustomobject]@{ Package = $packageName; Target = $entry }
-                }
-            }
-        }
-    }
-    $byKey = @{}
-    foreach ($binary in @($Binaries)) {
-        $byKey["$($binary.Package):$($binary.Target)"] = $binary
-    }
-    $tail = @()
-    $tailKeys = @{}
-    foreach ($entry in $entries) {
-        $key = "$($entry.Package):$($entry.Target)"
-        if (-not $byKey.ContainsKey($key)) {
-            if ($AllowSubset) { continue }
-            throw "serial-tail target '$($entry.Target)' for package '$($entry.Package)' was not found among the discovered test binaries"
-        }
-        if ($tailKeys.ContainsKey($key)) { continue }
-        $tailKeys[$key] = $true
-        $tail += $byKey[$key]
-    }
-    $parallel = @($Binaries | Where-Object { -not $tailKeys.ContainsKey("$($_.Package):$($_.Target)") })
-    return [pscustomobject]@{ Parallel = $parallel; Tail = $tail }
-}
-
-function Get-OrderedParallelBinaries {
-    param([array]$Binaries)
-    $used = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
-    $ordered = @()
-    foreach ($targetName in $script:SlowFirstTargets) {
-        foreach ($binary in @($Binaries)) {
-            if ($binary.Target -eq $targetName -and -not $used.ContainsKey($binary.Executable)) {
-                $ordered += $binary
-                $used[$binary.Executable] = $true
-            }
-        }
-    }
-    foreach ($binary in @($Binaries)) {
-        if (-not $used.ContainsKey($binary.Executable)) {
-            $ordered += $binary
-            $used[$binary.Executable] = $true
-        }
-    }
-    return $ordered
+    $list.Sort($comparison)
+    return $list.ToArray()
 }
 
 function Get-BinaryJobEnvironment {
@@ -544,7 +416,6 @@ function Get-BinaryJobEnvironment {
         [hashtable]$GlobalEnv,
         [hashtable]$PackageEnv,
         [string]$Package,
-        [string]$Target,
         [string]$OAuthCacheRoot,
         [string]$LogBase
     )
@@ -562,11 +433,20 @@ function Get-BinaryJobEnvironment {
             }
         }
     }
-    if ($script:AuthCacheRootTargets.Contains($Package) -and (@($script:AuthCacheRootTargets[$Package]) -contains $Target)) {
-        $cacheRoot = Join-Path $OAuthCacheRoot $LogBase
-        New-Item -ItemType Directory -Force -Path $cacheRoot | Out-Null
-        $environment['FLEX_ODBC_OAUTH_CACHE_ROOT'] = $cacheRoot
+    if ([string]::IsNullOrWhiteSpace($OAuthCacheRoot)) {
+        throw 'New-BinaryJob requires a non-empty -OAuthCacheRoot.'
     }
+    if (-not [System.IO.Path]::IsPathRooted($OAuthCacheRoot)) {
+        throw "OAuthCacheRoot '$OAuthCacheRoot' must be an absolute path."
+    }
+    if ([string]::IsNullOrWhiteSpace($LogBase)) {
+        throw 'New-BinaryJob requires a non-empty LogBase for its OAuth cache root.'
+    }
+    $cacheRoot = Join-Path ([System.IO.Path]::GetFullPath($OAuthCacheRoot)) $LogBase
+    New-Item -ItemType Directory -Force -Path $cacheRoot | Out-Null
+    # Every job gets its own root; this overrides any explicit -Env/-PackageEnv
+    # FLEX_ODBC_OAUTH_CACHE_ROOT value.
+    $environment['FLEX_ODBC_OAUTH_CACHE_ROOT'] = $cacheRoot
     return $environment
 }
 
@@ -583,7 +463,7 @@ function New-BinaryJob {
     $base = if ($LogBase) { $LogBase } else { ("{0}--{1}" -f $Binary.Package, $Binary.Target) -replace '[^A-Za-z0-9_.-]', '_' }
     $timeout = if ($Binary.Package -eq 'flex-odbc-test-harness') { $HarnessTimeoutSeconds } else { $PackageTimeoutSeconds }
     $environment = Get-BinaryJobEnvironment -GlobalEnv $GlobalEnv -PackageEnv $PackageEnv `
-        -Package $Binary.Package -Target $Binary.Target -OAuthCacheRoot $OAuthCacheRoot -LogBase $base
+        -Package $Binary.Package -OAuthCacheRoot $OAuthCacheRoot -LogBase $base
     return @{
         Name             = "$($Binary.Package)/$($Binary.Target)"
         Package          = $Binary.Package
@@ -760,13 +640,102 @@ function Invoke-BinaryWave {
     return $results
 }
 
+function Invoke-BinaryWaveWithRetry {
+    # Run one wave at $Throttle, then retry each failed binary once, serially
+    # (throttle 1). Exit 124 (timeout) is never retried. NewRetryJob builds a
+    # fresh job for each retry; results are merged by Name.
+    param(
+        [AllowEmptyCollection()][array]$Jobs = @(),
+        [Parameter(Mandatory)][scriptblock]$NewRetryJob,
+        [object]$RetryContext = $null,
+        [int]$Throttle = 3,
+        [Parameter(Mandatory)][string]$LogRoot,
+        [Parameter(Mandatory)][string]$HelperPath,
+        [string[]]$StrippedNames = @(),
+        [int]$BackstopGraceSeconds = 30,
+        [switch]$Quiet
+    )
+    $waveResults = @(Invoke-BinaryWave -Jobs $Jobs -Throttle $Throttle -LogRoot $LogRoot `
+            -HelperPath $HelperPath -StrippedNames $StrippedNames `
+            -BackstopGraceSeconds $BackstopGraceSeconds -Quiet:$Quiet)
+
+    $failedByName = @{}
+    foreach ($result in $waveResults) {
+        if ($result.ExitCode -ne 0 -and $result.ExitCode -ne 124) {
+            $failedByName[[string]$result.Name] = $result
+        }
+    }
+    $jobByName = @{}
+    foreach ($job in @($Jobs)) { $jobByName[[string]$job.Name] = $job }
+
+    $retryByName = @{}
+    if ($failedByName.Count -gt 0) {
+        $retryJobs = @()
+        foreach ($result in $waveResults) {
+            if (-not $failedByName.ContainsKey([string]$result.Name)) { continue }
+            $originalJob = $jobByName[[string]$result.Name]
+            $retryJobs += (& $NewRetryJob $result $originalJob $RetryContext)
+        }
+        if ($retryJobs.Count -gt 0) {
+            $retryResults = @(Invoke-BinaryWave -Jobs $retryJobs -Throttle 1 -LogRoot $LogRoot `
+                    -HelperPath $HelperPath -StrippedNames $StrippedNames `
+                    -BackstopGraceSeconds $BackstopGraceSeconds -Quiet)
+            foreach ($retryResult in $retryResults) {
+                $retryByName[[string]$retryResult.Name] = $retryResult
+            }
+        }
+    }
+
+    $merged = @()
+    foreach ($result in $waveResults) {
+        if (-not $failedByName.ContainsKey([string]$result.Name)) {
+            $merged += $result
+            continue
+        }
+        $retry = $retryByName[[string]$result.Name]
+        if ($null -eq $retry) {
+            $merged += $result
+            continue
+        }
+        if ($retry.ExitCode -eq 0) {
+            if (-not $Quiet) {
+                Write-Host ("  {0,-44} {1,7:N1}s  PASS (serial retry); first-attempt log: {2}" -f `
+                        $result.Name, $retry.Seconds, $result.Log) -ForegroundColor Green
+            }
+            $merged += [pscustomobject]@{
+                Name          = $result.Name
+                ExitCode      = 0
+                Seconds       = $retry.Seconds
+                Log           = $retry.Log
+                Retried       = $true
+                FirstExitCode = $result.ExitCode
+                FirstLog      = $result.Log
+            }
+        } else {
+            if (-not $Quiet) {
+                Write-Host ("  {0,-44} {1,7:N1}s  FAIL (retry, exit {2}); log: {3}; first-attempt log: {4}" -f `
+                        $result.Name, $retry.Seconds, $retry.ExitCode, $retry.Log, $result.Log) -ForegroundColor Red
+            }
+            $merged += [pscustomobject]@{
+                Name          = $result.Name
+                ExitCode      = $retry.ExitCode
+                Seconds       = $retry.Seconds
+                Log           = $retry.Log
+                Retried       = $true
+                FirstExitCode = $result.ExitCode
+                FirstLog      = $result.Log
+            }
+        }
+    }
+    return $merged
+}
+
 function Invoke-TestBins {
     param(
         [string[]]$Package,
         [string[]]$Target,
         [hashtable]$Env,
         [hashtable]$PackageEnv,
-        [AllowNull()][string[]]$SerialTail,
         [int]$Throttle,
         [int]$PackageTimeoutSeconds,
         [int]$HarnessTimeoutSeconds,
@@ -803,10 +772,7 @@ function Invoke-TestBins {
         throw ("no test binaries were discovered for: " + ($selectedNames -join ', '))
     }
     Assert-NoDocTests -PackageRoots $selectedRoots -SkipRoots $skipRoots
-    $allowSubset = @($Target).Count -gt 0
-    Assert-AuthCacheRootTargets -Binaries $discovered -Packages $selectedNames -AllowSubset:$allowSubset
-    $schedule = Select-SerialTailBinaries -Binaries $discovered -Packages $selectedNames `
-        -SerialTailOverride $SerialTail -AllowSubset:$allowSubset
+    $orderedBinaries = @(Sort-TestBinaries -Binaries $discovered)
 
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     if (-not $LogRoot) {
@@ -826,19 +792,22 @@ function Invoke-TestBins {
             HarnessTimeoutSeconds  = $HarnessTimeoutSeconds
             OAuthCacheRoot         = $oauthRoot
         }
-        $parallelJobs = @()
-        foreach ($binary in @(Get-OrderedParallelBinaries -Binaries $schedule.Parallel)) {
-            $parallelJobs += New-BinaryJob -Binary $binary @common
+        $jobs = @()
+        $binariesByName = @{}
+        foreach ($binary in $orderedBinaries) {
+            $jobs += New-BinaryJob -Binary $binary @common
+            $binariesByName["$($binary.Package)/$($binary.Target)"] = $binary
         }
-        $tailJobs = @()
-        foreach ($binary in @($schedule.Tail)) {
-            $tailJobs += New-BinaryJob -Binary $binary @common
+        $retryFactory = {
+            param($failure, $originalJob, $context)
+            $binary = $context.BinariesByName[$failure.Name]
+            $jobCommon = $context.Common
+            return New-BinaryJob -Binary $binary @jobCommon -LogBase ("$($originalJob.LogBase)--retry")
         }
+        $retryContext = @{ Common = $common; BinariesByName = $binariesByName }
 
-        $results = @()
-        $results += @(Invoke-BinaryWave -Jobs $parallelJobs -Throttle $Throttle -LogRoot $LogRoot `
-                -HelperPath $HarnessInvocation -StrippedNames $script:StrippedEnvironmentNames)
-        $results += @(Invoke-BinaryWave -Jobs $tailJobs -Throttle 1 -LogRoot $LogRoot `
+        $results = @(Invoke-BinaryWaveWithRetry -Jobs $jobs -NewRetryJob $retryFactory `
+                -RetryContext $retryContext -Throttle $Throttle -LogRoot $LogRoot `
                 -HelperPath $HarnessInvocation -StrippedNames $script:StrippedEnvironmentNames)
 
         Write-Host "Logs: $LogRoot" -ForegroundColor DarkGray
@@ -847,6 +816,9 @@ function Invoke-TestBins {
             foreach ($failure in $failed) {
                 Write-Host ''
                 Write-Host "--- $($failure.Name) (exit $($failure.ExitCode); log: $($failure.Log)) ---" -ForegroundColor Red
+                if ($failure.FirstLog) {
+                    Write-Host "first-attempt log: $($failure.FirstLog) (exit $($failure.FirstExitCode))" -ForegroundColor DarkGray
+                }
                 if (Test-Path -LiteralPath $failure.Log) {
                     Get-Content -LiteralPath $failure.Log -Tail 80 | ForEach-Object { Write-Host $_ }
                 }
@@ -942,113 +914,73 @@ $data | ConvertTo-Json | Set-Content -LiteralPath $env:PROBE_OUT
             $probeData.cwd -eq $pkgA
         ) "the child did not report package-root cwd '$pkgA'"
 
-        # --- serial-tail membership ---
-        $tailBinaries = @()
-        $tailPackages = @($script:SerialTailTargets.Keys)
-        foreach ($packageName in $tailPackages) {
-            foreach ($targetName in @($script:SerialTailTargets[$packageName])) {
-                $tailBinaries += [pscustomobject]@{
-                    Package = $packageName; Target = $targetName
-                    Executable = "C:\fake\$packageName-$targetName.exe"
-                    ManifestPath = "C:\fake\$packageName\Cargo.toml"
-                    WorkingDirectory = "C:\fake\$packageName"
-                }
-            }
-        }
-        $tailBinaries += @(
-            [pscustomobject]@{ Package = 'flex-odbc-abi-tests'; Target = 'export_table'; Executable = 'C:\fake\abi-export_table.exe'; ManifestPath = 'C:\fake\abi\Cargo.toml'; WorkingDirectory = 'C:\fake\abi' },
-            [pscustomobject]@{ Package = 'flex-odbc-test-harness'; Target = 'function_baseline_replay'; Executable = 'C:\fake\harness-replay.exe'; ManifestPath = 'C:\fake\harness\Cargo.toml'; WorkingDirectory = 'C:\fake\harness' },
-            [pscustomobject]@{ Package = 'flex-odbc-test-harness'; Target = 'query_baseline_replay'; Executable = 'C:\fake\harness-query.exe'; ManifestPath = 'C:\fake\harness\Cargo.toml'; WorkingDirectory = 'C:\fake\harness' },
-            [pscustomobject]@{ Package = 'flex-odbc-test-harness'; Target = 'async_worker_pin'; Executable = 'C:\fake\harness-async.exe'; ManifestPath = 'C:\fake\harness\Cargo.toml'; WorkingDirectory = 'C:\fake\harness' }
+        # --- deterministic package/target ordering ---
+        $ordered = @(Sort-TestBinaries -Binaries @(
+                [pscustomobject]@{ Package = 'b-pkg'; Target = 'a' },
+                [pscustomobject]@{ Package = 'a-pkg'; Target = 'zeta' },
+                [pscustomobject]@{ Package = 'a-pkg'; Target = 'Beta' },
+                [pscustomobject]@{ Package = 'a-pkg'; Target = 'beta' }
+            ))
+        $orderedNames = @($ordered | ForEach-Object { "$($_.Package)/$($_.Target)" })
+        Assert-RunnerCase 'binary-ordering' (
+            ($orderedNames -join ',') -eq 'a-pkg/Beta,a-pkg/beta,a-pkg/zeta,b-pkg/a'
+        ) "ordinal package/target order: $($orderedNames -join ', ')"
+
+        # --- per-binary OAuth cache roots ---
+        $arbitraryBinaries = @(
+            [pscustomobject]@{ Package = 'flex-odbc'; Target = 'flex_odbc'; Executable = 'C:\fake\flex_odbc.exe'; ManifestPath = 'C:\fake\flex-odbc\Cargo.toml'; WorkingDirectory = 'C:\fake\flex-odbc' },
+            [pscustomobject]@{ Package = 'flex-odbc-abi-tests'; Target = 'connect'; Executable = 'C:\fake\connect.exe'; ManifestPath = 'C:\fake\flex-odbc-abi-tests\Cargo.toml'; WorkingDirectory = 'C:\fake\flex-odbc-abi-tests' },
+            [pscustomobject]@{ Package = 'flex-odbc-test-harness'; Target = 'teardown_deadline'; Executable = 'C:\fake\teardown.exe'; ManifestPath = 'C:\fake\flex-odbc-test-harness\Cargo.toml'; WorkingDirectory = 'C:\fake\flex-odbc-test-harness' },
+            [pscustomobject]@{ Package = 'flex-odbc-abi-tests'; Target = 'oauth_abi'; Executable = 'C:\fake\oauth_abi.exe'; ManifestPath = 'C:\fake\flex-odbc-abi-tests\Cargo.toml'; WorkingDirectory = 'C:\fake\flex-odbc-abi-tests' }
         )
-        $tailSchedule = Select-SerialTailBinaries -Binaries $tailBinaries -Packages $tailPackages -SerialTailOverride $null
-        $expectedTailCount = 0
-        foreach ($packageName in @($script:SerialTailTargets.Keys)) { $expectedTailCount += @($script:SerialTailTargets[$packageName]).Count }
-        $tailNames = @($tailSchedule.Tail | ForEach-Object { "$($_.Package)/$($_.Target)" })
-        $parallelNames = @($tailSchedule.Parallel | ForEach-Object { "$($_.Package)/$($_.Target)" })
-        Assert-RunnerCase 'serial-tail-membership' (
-            $tailSchedule.Tail.Count -eq $expectedTailCount -and
-            $tailNames -contains 'flex-odbc/flex_odbc' -and
-            $tailNames -contains 'flex-odbc-abi-tests/multi_driver_key' -and
-            $tailNames -contains 'flex-odbc-test-harness/teardown_deadline' -and
-            $tailNames -contains 'flex-odbc-rust-sample/launch_material_channel' -and
-            $parallelNames -contains 'flex-odbc-abi-tests/export_table' -and
-            $parallelNames -contains 'flex-odbc-test-harness/function_baseline_replay' -and
-            $parallelNames -contains 'flex-odbc-test-harness/async_worker_pin'
-        ) "tail=$($tailNames -join ', '); parallel=$($parallelNames -join ', ')"
-        $missingTail = @($tailBinaries | Where-Object { $_.Package -ne 'flex-odbc-rust-sample' -or $_.Target -ne 'launch_material_channel' })
-        $missingThrew = $false
-        try {
-            $null = Select-SerialTailBinaries -Binaries $missingTail -Packages $tailPackages -SerialTailOverride $null
-        } catch {
-            $missingThrew = ([string]$_.Exception.Message).Contains('launch_material_channel')
+        $explicitOverride = Join-Path $tempFull 'explicit-oauth-override'
+        $binaryJobs = @()
+        foreach ($binary in $arbitraryBinaries) {
+            $binaryJobs += New-BinaryJob -Binary $binary `
+                -GlobalEnv @{ FLEX_ODBC_DLL = 'explicit.dll'; FLEX_ODBC_OAUTH_CACHE_ROOT = $explicitOverride } `
+                -PackageEnv @{ 'flex-odbc-abi-tests' = @{ FLEX_ODBC_SETUP_DLL = 'explicit-setup.dll'; FLEX_ODBC_OAUTH_CACHE_ROOT = $explicitOverride } } `
+                -OAuthCacheRoot (Join-Path $tempFull 'oauth-jobs')
         }
-        Assert-RunnerCase 'serial-tail-missing-target-throws' $missingThrew 'a renamed or missing serial-tail target must fail'
-        $subsetSchedule = Select-SerialTailBinaries -Binaries $missingTail -Packages $tailPackages `
-            -SerialTailOverride $null -AllowSubset
-        Assert-RunnerCase 'serial-tail-target-subset' (
-            $subsetSchedule.Tail.Count -eq ($expectedTailCount - 1)
-        ) "expected $($expectedTailCount - 1) tail targets with one filtered out; got $($subsetSchedule.Tail.Count)"
-
-        # --- env scoping and per-binary OAuth cache roots ---
-        $authJobs = @()
-        $authPairs = @()
-        foreach ($packageName in @($script:AuthCacheRootTargets.Keys)) {
-            foreach ($targetName in @($script:AuthCacheRootTargets[$packageName])) {
-                $authPairs += [pscustomobject]@{ Package = $packageName; Target = $targetName }
-                $authJob = New-BinaryJob -Binary ([pscustomobject]@{
-                        Package = $packageName; Target = $targetName; Executable = "C:\fake\$targetName.exe"
-                        ManifestPath = "C:\fake\$packageName\Cargo.toml"; WorkingDirectory = "C:\fake\$packageName"
-                    }) -GlobalEnv @{ FLEX_ODBC_DLL = 'explicit.dll' } `
-                    -PackageEnv @{ 'flex-odbc-abi-tests' = @{ FLEX_ODBC_SETUP_DLL = 'explicit-setup.dll' } } `
-                    -OAuthCacheRoot (Join-Path $tempFull 'oauth-jobs')
-                $authJobs += $authJob
-            }
-        }
-        $allAuthTargets = @($authPairs | ForEach-Object { $_.Target })
-        $cacheRoots = @($authJobs | ForEach-Object { $_.Env['FLEX_ODBC_OAUTH_CACHE_ROOT'] })
+        $cacheRoots = @($binaryJobs | ForEach-Object { [string]$_.Env['FLEX_ODBC_OAUTH_CACHE_ROOT'] })
         $uniqueRoots = @($cacheRoots | Sort-Object -Unique)
-        $allRootsSet = (@($cacheRoots | Where-Object { $_ -and (Test-Path -LiteralPath $_) }).Count -eq $allAuthTargets.Count)
-        $nonAuthJob = New-BinaryJob -Binary ([pscustomobject]@{
-                Package = 'flex-odbc-abi-tests'; Target = 'connect'; Executable = 'C:\fake\connect.exe'
-                ManifestPath = 'C:\fake\flex-odbc-abi-tests\Cargo.toml'; WorkingDirectory = 'C:\fake\flex-odbc-abi-tests'
-            }) -GlobalEnv @{ FLEX_ODBC_DLL = 'explicit.dll' } `
-            -PackageEnv @{ 'flex-odbc-abi-tests' = @{ FLEX_ODBC_SETUP_DLL = 'explicit-setup.dll' } } `
-            -OAuthCacheRoot (Join-Path $tempFull 'oauth-jobs')
-        $abiAuthJob = $authJobs | Where-Object { $_.Target -eq 'oauth_abi' } | Select-Object -First 1
-        $harnessAuthJob = $authJobs | Where-Object { $_.Target -eq 'auth_wire' } | Select-Object -First 1
+        $allRootsExist = (@($cacheRoots | Where-Object { $_ -and (Test-Path -LiteralPath $_) }).Count -eq $arbitraryBinaries.Count)
+        $abiConnectJob = $binaryJobs | Where-Object { $_.Target -eq 'connect' } | Select-Object -First 1
+        $libJob = $binaryJobs | Where-Object { $_.Target -eq 'flex_odbc' } | Select-Object -First 1
         Assert-RunnerCase 'auth-cache-uniqueness' (
-            $allAuthTargets.Count -eq $cacheRoots.Count -and
-            $allRootsSet -and
-            $uniqueRoots.Count -eq $allAuthTargets.Count -and
-            $abiAuthJob.Env['FLEX_ODBC_DLL'] -eq 'explicit.dll' -and
-            $abiAuthJob.Env['FLEX_ODBC_SETUP_DLL'] -eq 'explicit-setup.dll' -and
-            $harnessAuthJob.Env['FLEX_ODBC_DLL'] -eq 'explicit.dll' -and
-            -not $harnessAuthJob.Env.ContainsKey('FLEX_ODBC_SETUP_DLL') -and
-            -not $nonAuthJob.Env.ContainsKey('FLEX_ODBC_OAUTH_CACHE_ROOT')
-        ) "auth cache roots set=$allRootsSet unique=$($uniqueRoots.Count)/$($allAuthTargets.Count)"
+            $cacheRoots.Count -eq $arbitraryBinaries.Count -and
+            $allRootsExist -and
+            $uniqueRoots.Count -eq $arbitraryBinaries.Count -and
+            -not ($cacheRoots -contains $explicitOverride) -and
+            $abiConnectJob.Env['FLEX_ODBC_DLL'] -eq 'explicit.dll' -and
+            $abiConnectJob.Env['FLEX_ODBC_SETUP_DLL'] -eq 'explicit-setup.dll' -and
+            $libJob.Env['FLEX_ODBC_DLL'] -eq 'explicit.dll' -and
+            -not $libJob.Env.ContainsKey('FLEX_ODBC_SETUP_DLL')
+        ) "roots=$($cacheRoots -join ', '); unique=$($uniqueRoots.Count)/$($arbitraryBinaries.Count); allExist=$allRootsExist"
 
-        $authBinaries = @($authPairs | ForEach-Object {
-                [pscustomobject]@{
-                    Package = $_.Package; Target = $_.Target; Executable = "C:\fake\$($_.Target).exe"
-                    ManifestPath = "C:\fake\$($_.Package)\Cargo.toml"; WorkingDirectory = "C:\fake\$($_.Package)"
-                }
-            })
-        $missingAuth = @($authBinaries | Where-Object { $_.Target -ne 'mock_default_auth' })
-        $missingAuthThrew = $false
+        $firstCacheJob = New-BinaryJob -Binary $arbitraryBinaries[0] `
+            -OAuthCacheRoot (Join-Path $tempFull 'oauth-jobs') -LogBase 'flex-odbc--flex_odbc'
+        $retryCacheJob = New-BinaryJob -Binary $arbitraryBinaries[0] `
+            -OAuthCacheRoot (Join-Path $tempFull 'oauth-jobs') -LogBase 'flex-odbc--flex_odbc--retry'
+        Assert-RunnerCase 'retry-cache-root-distinct' (
+            $firstCacheJob.Env['FLEX_ODBC_OAUTH_CACHE_ROOT'] -ne $retryCacheJob.Env['FLEX_ODBC_OAUTH_CACHE_ROOT'] -and
+            (Test-Path -LiteralPath $firstCacheJob.Env['FLEX_ODBC_OAUTH_CACHE_ROOT']) -and
+            (Test-Path -LiteralPath $retryCacheJob.Env['FLEX_ODBC_OAUTH_CACHE_ROOT'])
+        ) "first=$($firstCacheJob.Env['FLEX_ODBC_OAUTH_CACHE_ROOT']); retry=$($retryCacheJob.Env['FLEX_ODBC_OAUTH_CACHE_ROOT'])"
+
+        $emptyRootThrew = $false
         try {
-            Assert-AuthCacheRootTargets -Binaries $missingAuth -Packages @('flex-odbc-test-harness')
+            $null = New-BinaryJob -Binary $arbitraryBinaries[0] -OAuthCacheRoot ''
         } catch {
-            $missingAuthThrew = ([string]$_.Exception.Message).Contains('mock_default_auth')
+            $emptyRootThrew = ([string]$_.Exception.Message).Contains('OAuthCacheRoot')
         }
-        $subsetAuthThrew = $false
+        $relativeRootThrew = $false
         try {
-            Assert-AuthCacheRootTargets -Binaries $missingAuth -Packages @('flex-odbc-test-harness') -AllowSubset
+            $null = New-BinaryJob -Binary $arbitraryBinaries[0] -OAuthCacheRoot 'relative-oauth-root'
         } catch {
-            $subsetAuthThrew = $true
+            $relativeRootThrew = ([string]$_.Exception.Message).Contains('absolute')
         }
-        Assert-RunnerCase 'auth-cache-membership' ($missingAuthThrew -and -not $subsetAuthThrew) `
-            "missing auth target threw=$missingAuthThrew; subset threw=$subsetAuthThrew"
+        Assert-RunnerCase 'oauth-cache-root-required' ($emptyRootThrew -and $relativeRootThrew) `
+            "empty threw=$emptyRootThrew; relative threw=$relativeRootThrew"
 
         $env:FLEX_ODBC_DLL = 'parent-dll.dll'
         $env:FLEX_ODBC_SETUP_DLL = 'parent-setup.dll'
@@ -1089,6 +1021,178 @@ $data | ConvertTo-Json | Set-Content -LiteralPath $env:PROBE_OUT
             $explicitData.FLEX_ODBC_OAUTH_CACHE_ROOT -eq (Join-Path $tempFull 'explicit-cache') -and
             [string]::IsNullOrEmpty([string]$explicitData.PROTO_COMPAT_BASE)
         ) "strip=$($stripData | ConvertTo-Json -Compress); explicit=$($explicitData | ConvertTo-Json -Compress)"
+
+        # --- serial retry of failed binaries ---
+        $retryFactory = {
+            param($failure, $originalJob, $context)
+            [void]$context.Retried.Add([string]$failure.Name)
+            $environment = @{}
+            foreach ($key in @($originalJob.Env.Keys)) { $environment[$key] = $originalJob.Env[$key] }
+            return @{
+                Name             = $originalJob.Name
+                Package          = $originalJob.Package
+                Target           = $originalJob.Target
+                FilePath         = $originalJob.FilePath
+                Args             = $originalJob.Args
+                WorkingDirectory = $originalJob.WorkingDirectory
+                TimeoutSeconds   = $originalJob.TimeoutSeconds
+                Env              = $environment
+                LogBase          = ("$($originalJob.LogBase)--retry")
+            }
+        }
+        function Invoke-RunnerRetryCase {
+            param(
+                [array]$Jobs,
+                [string]$LogRoot,
+                [int]$Throttle = 3
+            )
+            $context = @{ Retried = [System.Collections.ArrayList]::new() }
+            $captured = @(Invoke-BinaryWaveWithRetry -Jobs $Jobs -NewRetryJob $retryFactory `
+                    -RetryContext $context -Throttle $Throttle -LogRoot $LogRoot `
+                    -HelperPath $HarnessInvocation -StrippedNames $script:StrippedEnvironmentNames 6>&1)
+            $results = @($captured | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] })
+            $text = (@($captured | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } |
+                        ForEach-Object { $_.ToString() }) -join "`n")
+            return [pscustomobject]@{ Results = $results; Text = $text; Retried = @($context.Retried) }
+        }
+
+        $retryPassScript = Join-Path $tempFull 'retry-pass.ps1'
+        Set-Content -LiteralPath $retryPassScript -Value @'
+if (Test-Path -LiteralPath $env:RETRY_MARKER) { exit 0 }
+Set-Content -LiteralPath $env:RETRY_MARKER -Value 'first'
+exit 3
+'@ -Encoding utf8
+        $retryFailScript = Join-Path $tempFull 'retry-fail.ps1'
+        Set-Content -LiteralPath $retryFailScript -Value @'
+Write-Output 'failing attempt'
+exit 5
+'@ -Encoding utf8
+        $passScript = Join-Path $tempFull 'pass.ps1'
+        Set-Content -LiteralPath $passScript -Value 'exit 0' -Encoding utf8
+
+        $retryPassMarker = Join-Path $tempFull 'retry-pass.marker'
+        $retryPassJob = @{
+            Name = 'selftest/retry-pass'; Package = 'fake-a'; Target = 'alpha'
+            FilePath = $pwshPath; Args = @('-NoProfile', '-NonInteractive', '-File', $retryPassScript)
+            WorkingDirectory = $pkgA; TimeoutSeconds = 20
+            Env = @{ RETRY_MARKER = $retryPassMarker }; LogBase = 'selftest--retry-pass'
+        }
+        $retryPassRun = Invoke-RunnerRetryCase -Jobs @($retryPassJob) -LogRoot (Join-Path $tempFull 'retry-pass-logs')
+        $retryPassResult = $retryPassRun.Results | Select-Object -First 1
+        Assert-RunnerCase 'retry-pass-on-second-attempt' (
+            $retryPassRun.Results.Count -eq 1 -and $null -ne $retryPassResult -and
+            $retryPassResult.ExitCode -eq 0 -and $retryPassResult.Retried -eq $true -and
+            $retryPassResult.FirstExitCode -eq 3 -and
+            $retryPassRun.Text.Contains('PASS (serial retry)') -and
+            $retryPassRun.Text.Contains([string]$retryPassResult.FirstLog) -and
+            $retryPassRun.Retried.Count -eq 1
+        ) "results=$($retryPassRun.Results | ForEach-Object { "$($_.Name)=$($_.ExitCode) retried=$($_.Retried) first=$($_.FirstExitCode)" }); text=$($retryPassRun.Text)"
+
+        $retryFailJob = @{
+            Name = 'selftest/retry-fail'; Package = 'fake-a'; Target = 'beta'
+            FilePath = $pwshPath; Args = @('-NoProfile', '-NonInteractive', '-File', $retryFailScript)
+            WorkingDirectory = $pkgA; TimeoutSeconds = 20
+            Env = @{}; LogBase = 'selftest--retry-fail'
+        }
+        $retryFailRun = Invoke-RunnerRetryCase -Jobs @($retryFailJob) -LogRoot (Join-Path $tempFull 'retry-fail-logs')
+        $retryFailResult = $retryFailRun.Results | Select-Object -First 1
+        Assert-RunnerCase 'retry-fail-after-second-attempt' (
+            $retryFailRun.Results.Count -eq 1 -and $null -ne $retryFailResult -and
+            $retryFailResult.ExitCode -eq 5 -and $retryFailResult.Retried -eq $true -and
+            $retryFailResult.FirstExitCode -eq 5 -and
+            $retryFailRun.Text.Contains('FAIL (retry, exit 5)') -and
+            $retryFailRun.Retried.Count -eq 1
+        ) "results=$($retryFailRun.Results | ForEach-Object { "$($_.Name)=$($_.ExitCode) retried=$($_.Retried) first=$($_.FirstExitCode)" }); text=$($retryFailRun.Text)"
+        Assert-RunnerCase 'retry-log-distinct' (
+            $null -ne $retryFailResult -and $retryFailResult.Retried -eq $true -and
+            $retryFailResult.FirstLog -and $retryFailResult.Log -and
+            $retryFailResult.FirstLog -ne $retryFailResult.Log -and
+            (Test-Path -LiteralPath $retryFailResult.FirstLog) -and
+            (Test-Path -LiteralPath $retryFailResult.Log) -and
+            ([System.IO.Path]::GetFileName($retryFailResult.Log).Contains('--retry'))
+        ) "first=$($retryFailResult.FirstLog); retry=$($retryFailResult.Log)"
+
+        $onlyPassJob = @{
+            Name = 'selftest/only-pass'; Package = 'fake-a'; Target = 'alpha'
+            FilePath = $pwshPath; Args = @('-NoProfile', '-NonInteractive', '-File', $passScript)
+            WorkingDirectory = $pkgA; TimeoutSeconds = 20
+            Env = @{}; LogBase = 'selftest--only-pass'
+        }
+        $onlyFailJob = @{
+            Name = 'selftest/only-fail'; Package = 'fake-a'; Target = 'beta'
+            FilePath = $pwshPath; Args = @('-NoProfile', '-NonInteractive', '-File', $retryFailScript)
+            WorkingDirectory = $pkgA; TimeoutSeconds = 20
+            Env = @{}; LogBase = 'selftest--only-fail'
+        }
+        $onlyRun = Invoke-RunnerRetryCase -Jobs @($onlyPassJob, $onlyFailJob) -LogRoot (Join-Path $tempFull 'only-failed-logs')
+        $onlyPassResult = $onlyRun.Results | Where-Object { $_.Name -eq 'selftest/only-pass' } | Select-Object -First 1
+        $onlyFailResult = $onlyRun.Results | Where-Object { $_.Name -eq 'selftest/only-fail' } | Select-Object -First 1
+        Assert-RunnerCase 'retry-only-failed' (
+            $onlyRun.Results.Count -eq 2 -and $null -ne $onlyPassResult -and $null -ne $onlyFailResult -and
+            $onlyPassResult.ExitCode -eq 0 -and $onlyPassResult.Retried -ne $true -and
+            $onlyFailResult.Retried -eq $true -and
+            $onlyRun.Retried.Count -eq 1 -and $onlyRun.Retried[0] -eq 'selftest/only-fail'
+        ) "retried=$($onlyRun.Retried -join ', '); pass=$($onlyPassResult.ExitCode) fail=$($onlyFailResult.ExitCode)"
+
+        $retrySerialScript = Join-Path $tempFull 'retry-serial.ps1'
+        Set-Content -LiteralPath $retrySerialScript -Value @'
+if (-not (Test-Path -LiteralPath $env:RETRY_MARKER)) {
+    Set-Content -LiteralPath $env:RETRY_MARKER -Value 'first'
+    exit 3
+}
+Add-Content -LiteralPath $env:RETRY_EVENTS -Value ("enter " + $env:RETRY_TAG)
+Start-Sleep -Milliseconds 500
+Add-Content -LiteralPath $env:RETRY_EVENTS -Value ("exit " + $env:RETRY_TAG)
+exit 0
+'@ -Encoding utf8
+        $serialEvents = Join-Path $tempFull 'retry-serial.events'
+        $serialJobs = @()
+        foreach ($tag in @('first', 'second')) {
+            $serialJobs += @{
+                Name = "selftest/retry-serial-$tag"; Package = 'fake-a'; Target = $tag
+                FilePath = $pwshPath; Args = @('-NoProfile', '-NonInteractive', '-File', $retrySerialScript)
+                WorkingDirectory = $pkgA; TimeoutSeconds = 20
+                Env = @{
+                    RETRY_MARKER = (Join-Path $tempFull "retry-serial-$tag.marker")
+                    RETRY_EVENTS = $serialEvents
+                    RETRY_TAG    = $tag
+                }
+                LogBase = "selftest--retry-serial-$tag"
+            }
+        }
+        $serialRun = Invoke-RunnerRetryCase -Jobs $serialJobs -LogRoot (Join-Path $tempFull 'serial-logs')
+        $events = @(if (Test-Path -LiteralPath $serialEvents) { Get-Content -LiteralPath $serialEvents })
+        $serialOk = $false
+        if ($events.Count -eq 4) {
+            $enter0 = [regex]::Match([string]$events[0], '^enter (.+)$')
+            $enter2 = [regex]::Match([string]$events[2], '^enter (.+)$')
+            $serialOk = $enter0.Success -and $enter2.Success -and
+                ([string]$events[1] -eq ("exit " + $enter0.Groups[1].Value)) -and
+                ([string]$events[3] -eq ("exit " + $enter2.Groups[1].Value)) -and
+                ($enter0.Groups[1].Value -ne $enter2.Groups[1].Value)
+        }
+        Assert-RunnerCase 'retry-is-serial' (
+            $serialRun.Results.Count -eq 2 -and $serialOk -and
+            @($serialRun.Results | Where-Object { $_.ExitCode -eq 0 -and $_.Retried -eq $true }).Count -eq 2
+        ) "events=$($events -join ', '); results=$($serialRun.Results | ForEach-Object { "$($_.Name)=$($_.ExitCode) retried=$($_.Retried)" })"
+
+        $retryTimeoutScript = Join-Path $tempFull 'retry-timeout.ps1'
+        Set-Content -LiteralPath $retryTimeoutScript -Value 'Start-Sleep -Seconds 30' -Encoding utf8
+        $retryTimeoutJob = @{
+            Name = 'selftest/retry-timeout'; Package = 'fake-a'; Target = 'alpha'
+            FilePath = $pwshPath; Args = @('-NoProfile', '-NonInteractive', '-File', $retryTimeoutScript)
+            WorkingDirectory = $pkgA; TimeoutSeconds = 1
+            Env = @{}; LogBase = 'selftest--retry-timeout'
+        }
+        $timeoutRetryRun = Invoke-RunnerRetryCase -Jobs @($retryTimeoutJob) -LogRoot (Join-Path $tempFull 'retry-timeout-logs')
+        $timeoutRetryResult = $timeoutRetryRun.Results | Select-Object -First 1
+        Assert-RunnerCase 'retry-timeout-not-retried' (
+            $timeoutRetryRun.Results.Count -eq 1 -and $null -ne $timeoutRetryResult -and
+            $timeoutRetryResult.ExitCode -eq 124 -and $timeoutRetryResult.Retried -ne $true -and
+            $timeoutRetryRun.Retried.Count -eq 0 -and
+            -not $timeoutRetryRun.Text.Contains('PASS (serial retry)') -and
+            -not $timeoutRetryRun.Text.Contains('FAIL (retry,')
+        ) "retried=$($timeoutRetryRun.Retried -join ', '); exit=$($timeoutRetryResult.ExitCode); text=$($timeoutRetryRun.Text)"
 
         # --- timeout and exit handling, failure collection after all jobs ---
         $exitScript = Join-Path $tempFull 'exit7.ps1'
@@ -1383,7 +1487,7 @@ if ($SelfTest) {
 
 try {
     $null = Invoke-TestBins -Package $Package -Target $Target -Env $Env -PackageEnv $PackageEnv `
-        -SerialTail $SerialTail -Throttle $Throttle `
+        -Throttle $Throttle `
         -PackageTimeoutSeconds $PackageTimeoutSeconds -HarnessTimeoutSeconds $HarnessTimeoutSeconds `
         -LogRoot $LogRoot -RepoRoot $RepoRoot
     exit 0

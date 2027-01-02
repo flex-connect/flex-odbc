@@ -688,8 +688,9 @@ jobs:
           Write-Host "Workspace members covered: $($members.Count) ($($tested.Count) tested, $($excluded.Count) excluded)."
 
       # These tiers compile from source and do not load the release DLL. The
-      # shared runner runs each test binary in its own process (parallel wave
-      # throttled to 3, then the serial tail) with --test-threads=1 inside.
+      # shared runner runs each test binary in its own process (one wave
+      # throttled to 3, then a serial retry of failed binaries) with
+      # --test-threads=1 inside.
       - name: Unit tests
         run: .\scripts\run-test-binaries.ps1 -Package 'flex-odbc','flex-odbc-proto','flex-odbc-server','flex-odbc-setup','flex-odbc-test-support','flex-odbc-perf'
 

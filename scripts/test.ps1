@@ -390,8 +390,8 @@ function Invoke-TestTiers {
     # One runner invocation covers the harness and the local package set. The
     # runner discovers every selected package's test binaries with a single
     # `cargo test --no-run --message-format=json` pass, so there is no separate
-    # precompile here. flex-odbc-perf stays CI-only; the serial tail and
-    # slow-first ordering live in scripts/run-test-binaries.ps1.
+    # precompile here. flex-odbc-perf stays CI-only; the single throttle-3 wave
+    # and the serial retry of failed binaries live in scripts/run-test-binaries.ps1.
     $packages = @(
         'flex-odbc',
         'flex-odbc-abi-tests',

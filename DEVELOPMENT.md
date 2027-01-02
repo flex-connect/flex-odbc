@@ -209,10 +209,10 @@ The conformance tests set process-global environment variables that started
 sidecars inherit (`FLEX_ODBC_ODBCINST_ROOT`, `MOCK_SIDECAR_*`,
 `FLEX_ODBC_SAMPLE_DATA`), so every test binary runs with `--test-threads=1`.
 `scripts/run-test-binaries.ps1` runs the compiled test binaries as separate
-processes: a parallel wave (default `-Throttle 3`; use 2 when lane runners share
-the machine), then a serial tail for the deadline- and timing-sensitive
-binaries, then reports failures after all jobs finish. CI and the local gate
-both call this runner. Commands for every tier are in
+processes in one wave (default `-Throttle 3`; use 2 when lane runners share the
+machine), retries failed binaries once serially, and gives every job its own
+OAuth cache root. It reports failures after all jobs and retries finish. CI and
+the local gate both call this runner. Commands for every tier are in
 [BUILD.md](./BUILD.md#testing); sample tests are in
 [BUILD.md](./BUILD.md#sample-tests).
 
