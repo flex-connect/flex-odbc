@@ -88,7 +88,18 @@ function Ensure-LogDirectory {
 function Get-SafeTaskLogId([string]$TaskId) {
     if (-not $TaskId) { return 'task' }
     $safe = ($TaskId -replace '[^A-Za-z0-9_.-]', '-').Trim('-')
+    # Win32 drops trailing dots and spaces from a name, so 'task.' would
+    # resolve to 'task'. Strip them and keep the collision to the caller's
+    # mailbox-id hash suffix.
+    $safe = $safe -replace '[. ]+$', ''
     if (-not $safe) { return 'task' }
+    # Reserved device names are reserved with or without an extension
+    # (CON, CON.txt) and regardless of case; prefix the stem so the file can
+    # be created and the case of the original id can still be hashed.
+    $stem = ($safe -split '\.')[0]
+    if ($stem -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$') {
+        $safe = '_' + $safe
+    }
     $safe
 }
 
@@ -580,6 +591,7 @@ function Get-TriageLogPath([string]$TaskId) {
 # sanitized slug and adds an 8-hex SHA-256 suffix of the original id.
 function Get-TaskMailboxId([string]$TaskId) {
     if (-not $TaskId) { return '' }
+    if ($TaskId -match '^\.+$') { return '' }
     $safeId = Get-SafeTaskLogId $TaskId
     if (-not $safeId -or $safeId -match '^\.+$') { return '' }
     if ($safeId -ceq $TaskId) { return $safeId }
@@ -625,6 +637,23 @@ function Initialize-TaskMailbox([string]$TaskId, [string]$QueueFile = '', [switc
     $dir
 }
 
+# Claim-time mailbox init. A task record without mailbox_initialized starts
+# fresh so leftovers from a failed cleanup of a reused id cannot leak into a
+# new task; a retry, resume, or unblock keeps the existing exchange.
+function Initialize-TaskMailboxForClaim($Task, [string]$QueueFile = '') {
+    if ($null -eq $Task) { return '' }
+    $taskId = if ($Task.PSObject.Properties['id']) { [string]$Task.id } else { '' }
+    if (-not $taskId) { return '' }
+    $initialized = $false
+    if ($Task.PSObject.Properties['mailbox_initialized'] -and $Task.mailbox_initialized) {
+        $initialized = $true
+    }
+    if ($initialized) {
+        return (Initialize-TaskMailbox $taskId $QueueFile)
+    }
+    Initialize-TaskMailbox $taskId $QueueFile -Fresh
+}
+
 function Get-TaskMailboxMessageTypes {
     @('spec-defect', 'revision', 'finding', 'fix', 'decision')
 }
@@ -646,6 +675,9 @@ function Write-TaskMailboxMessage {
         [string]$Body = '',
         [string]$Severity = '',
         [string]$Size = '',
+        [string]$Attempt = '',
+        [string]$Round = '',
+        [string]$InReplyTo = '',
         [string]$QueueFile = ''
     )
 
@@ -657,8 +689,10 @@ function Write-TaskMailboxMessage {
     if ((Get-TaskMailboxMessageTypes) -notcontains $Type) { throw "unknown mailbox type: $Type" }
     if (-not $To) { throw 'mailbox to is required' }
     if ($Type -eq 'finding') {
-        if (-not $Severity) { throw 'finding messages require severity' }
-        if (@('trivial', 'small', 'normal') -notcontains $Size) { throw 'finding messages require size trivial|small|normal' }
+        if (@('low', 'medium', 'high', 'critical') -cnotcontains $Severity) {
+            throw 'finding messages require severity low|medium|high|critical'
+        }
+        if (@('trivial', 'small', 'normal') -cnotcontains $Size) { throw 'finding messages require size trivial|small|normal' }
     }
 
     $next = 1
@@ -687,6 +721,9 @@ function Write-TaskMailboxMessage {
         ('type: {0}' -f $Type)
         ('refs: {0}' -f $Refs)
     )
+    if ($Attempt) { $lines += ('attempt: {0}' -f $Attempt) }
+    if ($Round) { $lines += ('round: {0}' -f $Round) }
+    if ($InReplyTo) { $lines += ('in_reply_to: {0}' -f $InReplyTo) }
     if ($Severity) { $lines += ('severity: {0}' -f $Severity) }
     if ($Size) { $lines += ('size: {0}' -f $Size) }
     $text = (($lines + @('', $Body)) -join "`n")
@@ -708,10 +745,11 @@ function ConvertFrom-TaskMailboxMessage([string]$Path) {
     $header = $parts[0]
     $body = if ($parts.Count -gt 1) { $parts[1] } else { '' }
     $fields = @{
-        from = ''; to = ''; type = ''; refs = ''; severity = ''; size = ''; body = $body; path = $Path
+        from = ''; to = ''; type = ''; refs = ''; severity = ''; size = ''
+        attempt = ''; round = ''; in_reply_to = ''; body = $body; path = $Path
     }
     foreach ($line in ($header -split "`n")) {
-        if ($line -match '^(from|to|type|refs|severity|size):\s*(.*)$') {
+        if ($line -match '^(from|to|type|refs|severity|size|attempt|round|in_reply_to):\s*(.*)$') {
             $fields[$Matches[1]] = $Matches[2]
         }
     }
@@ -768,7 +806,7 @@ function Save-ReviewerMailboxFindings {
             $written.Add([string]$existing[$fingerprint])
             continue
         }
-        $path = Write-TaskMailboxMessage -TaskId $TaskId -From $from -To $to -Type 'finding' -Refs $parsed.refs -Body $parsed.body -Severity $parsed.severity -Size $parsed.size -QueueFile $QueueFile
+        $path = Write-TaskMailboxMessage -TaskId $TaskId -From $from -To $to -Type 'finding' -Refs $parsed.refs -Body $parsed.body -Severity $parsed.severity -Size $parsed.size -Attempt $parsed.attempt -Round $parsed.round -InReplyTo $parsed.in_reply_to -QueueFile $QueueFile
         $existing[$fingerprint] = $path
         $written.Add($path)
     }
@@ -943,10 +981,11 @@ function ConvertFrom-TaskMailboxText([string]$Text) {
     $header = $parts[0]
     $body = if ($parts.Count -gt 1) { $parts[1].Trim() } else { '' }
     $fields = @{
-        from = ''; to = ''; type = ''; refs = ''; severity = ''; size = ''; body = $body
+        from = ''; to = ''; type = ''; refs = ''; severity = ''; size = ''
+        attempt = ''; round = ''; in_reply_to = ''; body = $body
     }
     foreach ($line in ($header -split "`n")) {
-        if ($line -match '^(from|to|type|refs|severity|size):\s*(.*)$') {
+        if ($line -match '^(from|to|type|refs|severity|size|attempt|round|in_reply_to):\s*(.*)$') {
             $fields[$Matches[1]] = $Matches[2].Trim()
         }
     }

@@ -1199,6 +1199,27 @@ function Invoke-QueueControl {
         } finally {
             $lock.Dispose()
         }
+        try {
+            Clear-TaskMailbox ([string]$Done)
+        } catch {
+            $mailboxCleanupError = 'mailbox cleanup failed for {0}: {1}' -f $Done, $_.Exception.Message
+            Write-Warning $mailboxCleanupError
+            try {
+                $lock = Enter-QueueLock
+                try {
+                    $queue = Read-Queue
+                    $task = Find-Task $queue $Done
+                    if ($task) {
+                        Add-TaskProgressEvent $task 'mailbox-cleanup-failed' $mailboxCleanupError
+                        Save-Queue $queue
+                    }
+                } finally {
+                    $lock.Dispose()
+                }
+            } catch {
+                Write-Warning ('mailbox cleanup failure was not recorded for {0}: {1}' -f $Done, $_.Exception.Message)
+            }
+        }
         Write-Host "done $Done"
         return
     }
@@ -1218,6 +1239,11 @@ function Invoke-QueueControl {
             Save-Queue $queue
         } finally {
             $lock.Dispose()
+        }
+        try {
+            Clear-TaskMailbox ([string]$Remove)
+        } catch {
+            Write-Warning ('mailbox cleanup failed for {0}: {1}' -f $Remove, $_.Exception.Message)
         }
         Write-Host ('removed {0} (was {1}/{2})' -f $Remove, $removedStatus, $removedStage)
         return

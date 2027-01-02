@@ -808,22 +808,11 @@ try {
         }
 
         # Keep mailbox messages across retries, resumes, and -Unblock.
-        # A fresh empty mailbox is used only when this task has never
-        # initialized one and no leftover folder exists. Existing in-flight
-        # folders from before mailbox_initialized stay intact.
+        # A reused task id whose record lacks mailbox_initialized starts
+        # fresh, dropping leftovers from a failed cleanup.
         if ($task) {
             try {
-                $mailboxDir = Get-TaskMailboxDirectory ([string]$task.id)
-                $alreadyInit = $false
-                if ($task.PSObject.Properties['mailbox_initialized'] -and $task.mailbox_initialized) {
-                    $alreadyInit = $true
-                }
-                $folderExists = $mailboxDir -and (Test-Path -LiteralPath (Split-Path -Parent $mailboxDir))
-                if (-not $alreadyInit -and -not $folderExists) {
-                    [void](Initialize-TaskMailbox ([string]$task.id) -Fresh)
-                } else {
-                    [void](Initialize-TaskMailbox ([string]$task.id))
-                }
+                [void](Initialize-TaskMailboxForClaim $task)
                 try {
                     $lock = Enter-QueueLock
                     try {
