@@ -733,7 +733,17 @@ function Save-ReviewerMailboxFindings {
     $written = New-Object System.Collections.Generic.List[string]
     $pattern = '(?s)```mailbox\s*\n(.*?)```'
     $found = [regex]::Matches($Report, $pattern)
-    if ($found.Count -eq 0) { throw 'reviewer report has no mailbox finding block' }
+    if ($found.Count -eq 0) { return @() }
+    $existing = @{}
+    $dir = Get-TaskMailboxDirectory $TaskId $QueueFile
+    if ($dir -and (Test-Path -LiteralPath $dir)) {
+        foreach ($file in @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue)) {
+            $parsedExisting = ConvertFrom-TaskMailboxMessage $file.FullName
+            if ($parsedExisting -and $parsedExisting.type -eq 'finding') {
+                $existing[(Get-TaskMailboxFindingFingerprint $parsedExisting)] = $file.FullName
+            }
+        }
+    }
     foreach ($match in $found) {
         $block = $match.Groups[1].Value -replace "`r`n", "`n"
         $parsed = ConvertFrom-TaskMailboxText $block
@@ -743,10 +753,117 @@ function Save-ReviewerMailboxFindings {
         }
         $from = if ($parsed.from) { $parsed.from } else { 'task-reviewer' }
         $to = if ($parsed.to) { $parsed.to } else { 'task-architect' }
+        $fingerprint = Get-TaskMailboxFindingFingerprint $parsed
+        if ($existing.ContainsKey($fingerprint)) {
+            $written.Add([string]$existing[$fingerprint])
+            continue
+        }
         $path = Write-TaskMailboxMessage -TaskId $TaskId -From $from -To $to -Type 'finding' -Refs $parsed.refs -Body $parsed.body -Severity $parsed.severity -Size $parsed.size -QueueFile $QueueFile
+        $existing[$fingerprint] = $path
         $written.Add($path)
     }
     @($written)
+}
+
+function Get-TaskMailboxFindingFingerprint($Message) {
+    $text = '{0}|{1}|{2}|{3}|{4}' -f [string]$Message.from, [string]$Message.refs, [string]$Message.severity, [string]$Message.size, [string]$Message.body
+    $hasher = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $hasher.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($text))
+    } finally {
+        $hasher.Dispose()
+    }
+    ([System.BitConverter]::ToString($hash) -replace '-', '').ToLowerInvariant()
+}
+
+function Get-ReviewerMailboxPersistReceiptPath([string]$TaskId, [string]$QueueFile = '') {
+    $dir = Get-TaskMailboxDirectory $TaskId $QueueFile
+    if (-not $dir) { return '' }
+    Join-Path $dir 'review-persist.json'
+}
+
+function Write-ReviewerMailboxPersistReceipt {
+    param(
+        [Parameter(Mandatory = $true)][string]$TaskId,
+        [Parameter(Mandatory = $true)][string]$QueueFile,
+        [Parameter(Mandatory = $true)][string]$Status,
+        [string]$AgentId = '',
+        [string]$AgentType = '',
+        [int]$FindingCount = 0,
+        [string]$Detail = ''
+    )
+    $path = Get-ReviewerMailboxPersistReceiptPath $TaskId $QueueFile
+    if (-not $path) { throw "mailbox id is empty or unsafe: $TaskId" }
+    $dir = Split-Path -Parent $path
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $payload = [ordered]@{
+        status = $Status
+        agent_id = $AgentId
+        agent_type = $AgentType
+        finding_count = $FindingCount
+        detail = $Detail
+        written_at = [DateTime]::UtcNow.ToString('o')
+    }
+    $json = ($payload | ConvertTo-Json -Compress)
+    [System.IO.File]::WriteAllText($path, $json)
+    $path
+}
+
+function Read-ReviewerMailboxPersistReceipt([string]$TaskId, [string]$QueueFile = '') {
+    $path = Get-ReviewerMailboxPersistReceiptPath $TaskId $QueueFile
+    if (-not $path -or -not (Test-Path -LiteralPath $path)) { return $null }
+    Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+}
+
+function Get-SubagentTranscriptAssistantTexts([string]$TranscriptPath) {
+    if (-not $TranscriptPath -or -not (Test-Path -LiteralPath $TranscriptPath)) {
+        throw "subagent transcript is missing: $TranscriptPath"
+    }
+    $lines = [System.IO.File]::ReadAllLines($TranscriptPath)
+    $messages = New-Object System.Collections.Generic.List[object]
+    foreach ($line in $lines) {
+        if (-not $line.Trim()) { continue }
+        try { $row = $line | ConvertFrom-Json } catch { continue }
+        $role = ''
+        if ($row.PSObject.Properties['type']) { $role = [string]$row.type }
+        if (-not $role -and $row.PSObject.Properties['role']) { $role = [string]$row.role }
+        if ($row.PSObject.Properties['message'] -and $row.message -and $row.message.PSObject.Properties['role']) {
+            $role = [string]$row.message.role
+        }
+        $text = ''
+        $content = $null
+        if ($row.PSObject.Properties['message'] -and $row.message) { $content = $row.message.content }
+        elseif ($row.PSObject.Properties['content']) { $content = $row.content }
+        if ($content -is [string]) { $text = $content }
+        elseif ($content) {
+            $parts = @()
+            foreach ($part in @($content)) {
+                if ($part -is [string]) { $parts += $part }
+                elseif ($part.PSObject.Properties['text']) { $parts += [string]$part.text }
+            }
+            $text = ($parts -join "`n")
+        }
+        $messages.Add([pscustomobject]@{ Role = $role; Text = $text })
+    }
+    $lastUser = -1
+    for ($i = 0; $i -lt $messages.Count; $i++) {
+        if ($messages[$i].Role -eq 'user') { $lastUser = $i }
+    }
+    $texts = @()
+    for ($i = $lastUser + 1; $i -lt $messages.Count; $i++) {
+        if ($messages[$i].Role -eq 'assistant' -and $messages[$i].Text) {
+            $texts += [string]$messages[$i].Text
+        }
+    }
+    @($texts)
+}
+
+function Get-ReviewerSummaryCount([string]$Summary) {
+    if (-not $Summary) { return $null }
+    if ($Summary -match '(?im)^\s*count:\s*(\d+)\s*$') { return [int]$Matches[1] }
+    if ($Summary -match '(?i)\b(\d+)\s+findings?\b') { return [int]$Matches[1] }
+    if ($Summary -match '(?i)\b(pass|clean)\b' -and $Summary -notmatch '(?i)finding') { return 0 }
+    return $null
 }
 
 function ConvertFrom-TaskMailboxText([string]$Text) {

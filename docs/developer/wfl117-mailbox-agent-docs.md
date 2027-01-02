@@ -2,8 +2,9 @@
 
 `.claude/**` is operator-only. Apply the snippets below on the task branch.
 Keep `task-reviewer` and `second-family-reviewer` read-only. Do not grant
-them `Write`. Persist reviewer findings with
-`scripts/persist-reviewer-mailbox.ps1`.
+them `Write`. Persist reviewer findings with the SubagentStop hook and
+`scripts/persist-reviewer-mailbox.ps1`. `-QueuePath` is required and must
+be the absolute primary queue file.
 
 The applied agent docs keep this contract: mailbox folder
 `.local/queue/tasks/<id>/msgs/`; fields `from`, `to`, `type`, `refs`; types
@@ -16,6 +17,15 @@ unsafe, FFI, or wire code; the 3-round limit stays.
 
 ## task-architect.md
 
+Replace `you may apply a minimal, targeted repair yourself when that is the
+smallest safe change` with:
+
+```text
+you may fix a review finding yourself only under the reviewer-fix
+ownership rule: severity Low, one or two lines, no behavior change, and
+no frozen fixture path, unsafe, FFI, or wire code.
+```
+
 Replace the `implemented` triage sentence that starts `Triage findings: a
 one-line fallout fix` with:
 
@@ -26,6 +36,8 @@ and write a decision message: `fixed by architect in <sha>` or
 change is one or two lines, it changes no behavior (typos, names, comments,
 doc wording), and it touches no frozen fixture path, unsafe, FFI, or wire
 code. Everything else goes to the coder with the message file path.
+After the reviewer returns, read `review-persist.json` in the mailbox.
+A missing or failed receipt is not a clean review.
 ```
 
 Replace `You may not edit implementation code except the one-line fallout fix above.` with:
@@ -48,9 +60,9 @@ Add after the context-size rule:
 - Mailbox: give each subagent the absolute path of
   `.local/queue/tasks/<id>/msgs/`. Pass only message file paths and your
   decisions. Require a short return summary: status, mailbox paths, and a
-  one-line outcome. Persist reviewer findings with
-  `.\scripts\persist-reviewer-mailbox.ps1`. Retries and resumes keep
-  existing mailbox messages.
+  one-line outcome. The persist hook writes reviewer findings from
+  `agent_transcript_path`. After review, read `review-persist.json`.
+  Retries and resumes keep existing mailbox messages.
 ```
 
 ## task-coder.md
@@ -98,11 +110,13 @@ Add:
 Keep the read-only opening. Add:
 
 ```text
-- Stay read-only. Do not write mailbox files. Return structured `mailbox`
-  finding blocks with `from`, `to`, `type: finding`, `refs`, `severity`,
-  and `size` (`trivial`, `small`, or `normal`). The persist helper writes
-  those findings. Never apply fixes. Return a short summary: status,
-  finding count, and a one-line outcome.
+- Stay read-only. Do not write mailbox files. Put full `mailbox` finding
+  blocks in an earlier assistant message with `from`, `to`, `type: finding`,
+  `refs`, `severity`, and `size` (`trivial`, `small`, or `normal`).
+  The final message is only a short summary: status, count, outcome, and
+  for each finding severity, security, size, file:line + symbol. Always
+  flag security findings in the summary. The persist hook writes those
+  findings. Never apply fixes.
 ```
 
 Replace `respond with the reference evidence through the architect` with:
@@ -117,10 +131,31 @@ helper.
 Keep `.claude/hooks/block-reviewer-writes.mjs` denying every reviewer
 `Write`/`Edit` and file-writing shell command.
 
-Add a `SubagentStop` hook that runs
-`.\scripts\persist-reviewer-mailbox.ps1` for `task-reviewer` and
-`second-family-reviewer` with the task id, absolute queue path, and the
-subagent report.
+Add this `SubagentStop` block to `.claude/settings.json`:
+
+```json
+"SubagentStop": [
+  {
+    "matcher": "task-reviewer|second-family-reviewer",
+    "hooks": [
+      {
+        "type": "command",
+        "command": "pwsh",
+        "args": [
+          "-NoProfile",
+          "-File",
+          "${CLAUDE_PROJECT_DIR}/scripts/persist-reviewer-mailbox-hook.ps1"
+        ],
+        "timeout": 30
+      }
+    ]
+  }
+]
+```
+
+The hook reads `agent_transcript_path`, not the parent `transcript_path`.
+It reads `FLEX_ODBC_QUEUE_TASK` and `FLEX_ODBC_QUEUE_PATH`. If either is
+missing, it fails and does not write a worktree mailbox.
 
 If a lane worktree cannot read the primary `.local/queue` folder, add that
 folder to `additionalDirectories` in local settings.

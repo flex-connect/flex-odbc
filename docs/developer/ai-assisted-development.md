@@ -445,9 +445,13 @@ text into the next agent's prompt. Each file is immutable and named
 The architect passes only the message file paths and its decisions to the
 next agent. Each subagent returns a short summary: status, mailbox paths,
 and a one-line outcome. The reviewer never applies fixes and stays
-read-only: it returns structured `mailbox` finding blocks, and
-`scripts/persist-reviewer-mailbox.ps1` writes those findings into the
-mailbox. The architect decides who fixes each finding and records the
+read-only. Full `mailbox` finding blocks go in an earlier assistant
+message. The final message is a short summary: status, count, outcome,
+and for each finding severity, security, size, and file:line plus symbol.
+A SubagentStop hook reads `agent_transcript_path` (not the parent
+`transcript_path`) and `scripts/persist-reviewer-mailbox.ps1` writes the
+findings. After the reviewer returns, the architect reads
+`review-persist.json`. A missing or failed receipt is not a clean review. The architect decides who fixes each finding and records the
 outcome in the mailbox, either `fixed by architect in <sha>` or
 `sent to coder`. The architect fixes a finding itself only when severity is
 Low, the change is one or two lines, it changes no behavior (typos, names,

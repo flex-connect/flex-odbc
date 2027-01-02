@@ -778,16 +778,38 @@ try {
             $lock.Dispose()
         }
 
-        # Keep mailbox messages across retries and resumes. Only the first
-        # claim of a new task starts empty, and that claim drops leftovers
-        # from a failed cleanup of a reused id.
+        # Keep mailbox messages across retries, resumes, and -Unblock.
+        # A fresh empty mailbox is used only when this task has never
+        # initialized one and no leftover folder exists. Existing in-flight
+        # folders from before mailbox_initialized stay intact.
         if ($task) {
             try {
-                $freshMailbox = ([int]$task.attempts -eq 1 -and ([string]$task.stage -eq 'new' -or -not $task.stage))
-                if ($freshMailbox) {
+                $mailboxDir = Get-TaskMailboxDirectory ([string]$task.id)
+                $alreadyInit = $false
+                if ($task.PSObject.Properties['mailbox_initialized'] -and $task.mailbox_initialized) {
+                    $alreadyInit = $true
+                }
+                $folderExists = $mailboxDir -and (Test-Path -LiteralPath (Split-Path -Parent $mailboxDir))
+                if (-not $alreadyInit -and -not $folderExists) {
                     [void](Initialize-TaskMailbox ([string]$task.id) -Fresh)
                 } else {
                     [void](Initialize-TaskMailbox ([string]$task.id))
+                }
+                try {
+                    $lock = Enter-QueueLock
+                    try {
+                        $queue = Read-Queue
+                        $claimed = Find-Task $queue ([string]$task.id)
+                        if ($claimed) {
+                            $claimed | Add-Member -NotePropertyName mailbox_initialized -NotePropertyValue $true -Force
+                            Save-Queue $queue
+                            $task.mailbox_initialized = $true
+                        }
+                    } finally {
+                        $lock.Dispose()
+                    }
+                } catch {
+                    Write-Stamped ('mailbox_initialized flag was not recorded for {0}: {1}' -f $task.id, $_.Exception.Message)
                 }
             } catch {
                 $mailboxError = 'mailbox init failed for {0}: {1}' -f $task.id, $_.Exception.Message

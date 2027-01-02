@@ -80,6 +80,9 @@ updated: 2027-01-02
   first tasks run under the mailbox workflow and compare the architect
   prompt-token share against the 69.1% baseline (Dec 28-31, 1,064M of
   3,298M).
+- Follow-up: add separate `attempt`, `round`, and `in_reply_to` fields and
+  tighter `size` definitions. The existing `refs` field already links
+  commits and replies.
 - Operator follow-up: apply `docs/developer/wfl117-mailbox-agent-docs.md` to
   `.claude/agents/task-architect.md`, `task-coder.md`, `task-tester.md`, and
   `task-reviewer.md`. Keep `block-reviewer-writes.mjs` denying reviewer

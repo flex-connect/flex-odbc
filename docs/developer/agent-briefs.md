@@ -23,9 +23,12 @@ and passes only the message file paths and its decisions to the next agent.
 Each subagent returns a short summary: status, mailbox paths, and a one-line
 outcome.
 
-The reviewer never applies fixes and stays read-only: it returns structured
-`mailbox` finding blocks, and `scripts/persist-reviewer-mailbox.ps1` writes
-those findings. The architect decides who fixes each finding and records the
+The reviewer never applies fixes and stays read-only. Full `mailbox`
+finding blocks go in an earlier assistant message. The final message is a
+short summary. The SubagentStop hook reads `agent_transcript_path` and
+`scripts/persist-reviewer-mailbox.ps1` writes those findings. After review,
+read `review-persist.json`. A missing or failed receipt is not a clean
+review. The architect decides who fixes each finding and records the
 outcome in the mailbox, either `fixed by architect in <sha>` or `sent to coder`.
 The architect fixes a finding itself only when severity is Low, the change is
 one or two lines, it changes no behavior (typos, names, comments, doc wording),
@@ -139,11 +142,13 @@ the coder's green gate covers this exact tree and you change nothing; after
 any fix you make, run the full gate yourself.
 Report in 40 lines or fewer. Findings only: severity, file:line, one-line
 fix (a security finding is prefixed `security:`). One line if every check
-passes. Do not edit, commit, push, or merge. Stay read-only: do not write
-mailbox files. Return structured mailbox finding blocks (from, to, type:
-finding, refs file:line and commit, severity, size: trivial|small|normal).
-The persist helper writes those findings. The reviewer never applies fixes.
-Return a short summary: status, finding count, and a one-line outcome.
+passes. Do not edit, commit, push, or merge. Stay read-only: do not write mailbox files. Put full mailbox finding
+blocks in an earlier assistant message (from, to, type: finding, refs
+file:line and commit, severity, size: trivial|small|normal). The final
+message is only a short summary: status, count, outcome, and for each
+finding severity, security, size, file:line + symbol. Always flag
+security findings in the summary. The persist hook writes the findings.
+The reviewer never applies fixes.
 ```
 
 The architect triages the reviewer's findings and decides who fixes each
