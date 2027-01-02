@@ -583,9 +583,10 @@ function Get-TaskMailboxDirectory([string]$TaskId, [string]$QueueFile = '') {
     if (-not $QueueFile) { $QueueFile = $QueuePath }
     if (-not $QueueFile) { return '' }
     $safeId = Get-SafeTaskLogId $TaskId
-    # Reject '.' and '..' (and an empty id): the callers remove the parent
-    # tasks/<safe id> folder recursively, so those would delete queue state.
-    if (-not $safeId -or $safeId -eq '.' -or $safeId -eq '..') { return '' }
+    # Reject any all-dots id ('.', '..', '...'): Win32 strips trailing dots,
+    # so an all-dots id resolves to the queue directory and callers remove
+    # tasks/<safe id> recursively, deleting queue state.
+    if (-not $safeId -or $safeId -match '^\.+$') { return '' }
     Join-Path (Split-Path -Parent $QueueFile) ('tasks\{0}\msgs' -f $safeId)
 }
 
