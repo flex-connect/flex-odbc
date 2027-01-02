@@ -116,53 +116,55 @@ fn warmup_needed(parsed: &Parsed, is_child: bool) -> bool {
     !is_child && matches!(parsed, Parsed::Run(_))
 }
 
-/// The scan-row count the mock warm-up child uses: enough to touch every scan
-/// phase, small enough to finish in seconds.
-const WARMUP_SCAN_ROWS: &str = "1000";
-
 /// Strip the flags the warm-up child must not receive: `--out <path>`,
-/// `--compare <path>`, `--enforce`, `--require-match`, `--scan-rows <N>`, and
-/// `--skip-lob`. For `--target mock` and `--local`, also strip
-/// `--iterations <N>` and `--warmup <N>` and append `--iterations 1
-/// --warmup 0`; for `--target mock` also append `--skip-lob --scan-rows 1000`
-/// so the warm-up touches every phase once without paying for the full scan,
-/// LOB, or iteration workload. The recorded run still measures the full
-/// workload.
+/// `--compare <path>`, `--enforce`, and `--require-match`. Every other flag
+/// and value is preserved in order, so the warm-up child runs the same full
+/// workload as the recorded run without writing a report or comparing against
+/// a baseline.
+///
+/// Scanning skips the value of every value-taking flag, so a value that spells
+/// a stripped flag (for example `--dll --out`) is preserved as a value.
 fn warmup_args(args: &[OsString]) -> Vec<OsString> {
-    let mock_target = args
-        .windows(2)
-        .any(|pair| pair[0].to_string_lossy() == "--target" && pair[1].to_string_lossy() == "mock");
-    let local_target = args.iter().any(|arg| arg.to_string_lossy() == "--local");
+    fn takes_value(flag: &str) -> bool {
+        matches!(
+            flag,
+            "--target"
+                | "--sidecar"
+                | "--dll"
+                | "--dsn"
+                | "--iterations"
+                | "--warmup"
+                | "--scan-rows"
+                | "--environments"
+                | "--out"
+                | "--compare"
+                | "--tls-cert"
+                | "--tls-key"
+                | "--bind"
+                | "--token-file"
+        )
+    }
+
     let mut stripped = Vec::with_capacity(args.len());
     let mut index = 0;
     while index < args.len() {
         let flag = args[index].to_string_lossy();
-        match flag.as_ref() {
-            "--out" | "--compare" | "--scan-rows" => {
-                index += 2;
-            }
-            "--iterations" | "--warmup" if mock_target || local_target => {
-                index += 2;
-            }
-            "--enforce" | "--require-match" | "--skip-lob" => {
-                index += 1;
-            }
-            _ => {
-                stripped.push(args[index].clone());
-                index += 1;
-            }
+        if matches!(flag.as_ref(), "--out" | "--compare") {
+            index += 2;
+            continue;
         }
-    }
-    if mock_target {
-        stripped.push(OsString::from("--skip-lob"));
-        stripped.push(OsString::from("--scan-rows"));
-        stripped.push(OsString::from(WARMUP_SCAN_ROWS));
-    }
-    if mock_target || local_target {
-        stripped.push(OsString::from("--iterations"));
-        stripped.push(OsString::from("1"));
-        stripped.push(OsString::from("--warmup"));
-        stripped.push(OsString::from("0"));
+        if matches!(flag.as_ref(), "--enforce" | "--require-match") {
+            index += 1;
+            continue;
+        }
+        stripped.push(args[index].clone());
+        index += 1;
+        if takes_value(flag.as_ref())
+            && let Some(value) = args.get(index)
+        {
+            stripped.push(value.clone());
+            index += 1;
+        }
     }
     stripped
 }
@@ -416,69 +418,44 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn warmup_argument_stripping() {
         let os = |args: &[&str]| -> Vec<OsString> { args.iter().map(OsString::from).collect() };
-        let args = os(&[
-            "--target",
-            "mock",
-            "--library",
-            "--iterations",
-            "3",
-            "--warmup",
-            "2",
-            "--out",
-            "target/perf/out.json",
-            "--compare",
-            "target/perf/base.json",
-            "--enforce",
-            "--require-match",
-            "--scan-rows",
-            "250",
-        ]);
-        assert_eq!(
-            warmup_args(&args),
-            os(&[
-                "--target",
-                "mock",
-                "--library",
-                "--skip-lob",
-                "--scan-rows",
-                "1000",
-                "--iterations",
-                "1",
-                "--warmup",
-                "0"
-            ])
-        );
         assert_eq!(
             warmup_args(&os(&[
                 "--target",
                 "mock",
-                "--dll",
-                "flex_odbc.dll",
-                "--skip-lob",
-                "--scan-rows",
-                "100000",
+                "--library",
+                "--iterations",
+                "3",
+                "--warmup",
+                "2",
                 "--out",
-                "x.json"
+                "target/perf/out.json",
+                "--compare",
+                "target/perf/base.json",
+                "--enforce",
+                "--require-match",
+                "--scan-rows",
+                "250",
+                "--environments",
+                "4",
+                "--skip-lob",
             ])),
             os(&[
                 "--target",
                 "mock",
-                "--dll",
-                "flex_odbc.dll",
-                "--skip-lob",
-                "--scan-rows",
-                "1000",
+                "--library",
                 "--iterations",
-                "1",
+                "3",
                 "--warmup",
-                "0"
+                "2",
+                "--scan-rows",
+                "250",
+                "--environments",
+                "4",
+                "--skip-lob",
             ])
-        );
-        assert_eq!(
-            warmup_args(&os(&["--local", "--out", "x.json", "--enforce"])),
-            os(&["--local", "--iterations", "1", "--warmup", "0"])
         );
         assert_eq!(
             warmup_args(&os(&[
@@ -488,26 +465,93 @@ mod tests {
                 "--warmup",
                 "5",
                 "--out",
-                "x.json"
+                "x.json",
+                "--enforce",
             ])),
-            os(&["--local", "--iterations", "1", "--warmup", "0"])
+            os(&["--local", "--iterations", "30", "--warmup", "5"])
         );
         assert_eq!(
             warmup_args(&os(&[
                 "--target",
                 "sidecar",
-                "--library",
+                "--dm",
+                "--dsn",
+                "bench",
                 "--sidecar",
                 "mock-sidecar.exe",
+                "--iterations",
+                "2",
+                "--warmup",
+                "1",
+                "--environments",
+                "2",
                 "--out",
-                "x.json"
+                "x.json",
+                "--compare",
+                "base.json",
+                "--require-match",
             ])),
             os(&[
                 "--target",
                 "sidecar",
-                "--library",
+                "--dm",
+                "--dsn",
+                "bench",
                 "--sidecar",
-                "mock-sidecar.exe"
+                "mock-sidecar.exe",
+                "--iterations",
+                "2",
+                "--warmup",
+                "1",
+                "--environments",
+                "2",
+            ])
+        );
+        // --out and --compare at the end of the argument list are stripped
+        // with their values.
+        assert_eq!(
+            warmup_args(&os(&["--local", "--out", "x.json"])),
+            os(&["--local"])
+        );
+        assert_eq!(
+            warmup_args(&os(&["--local", "--compare", "base.json"])),
+            os(&["--local"])
+        );
+        // A value that spells a stripped flag is a value, not that flag.
+        assert_eq!(
+            warmup_args(&os(&[
+                "--target",
+                "mock",
+                "--dll",
+                "--out",
+                "--iterations",
+                "2",
+                "--out",
+                "x.json",
+                "--compare",
+                "base.json",
+                "--enforce",
+            ])),
+            os(&["--target", "mock", "--dll", "--out", "--iterations", "2"])
+        );
+        assert_eq!(
+            warmup_args(&os(&[
+                "--target",
+                "mock",
+                "--dm",
+                "--dsn",
+                "--enforce",
+                "--iterations",
+                "1",
+            ])),
+            os(&[
+                "--target",
+                "mock",
+                "--dm",
+                "--dsn",
+                "--enforce",
+                "--iterations",
+                "1",
             ])
         );
         assert_eq!(warmup_child_env(), ("FLEX_ODBC_PERF_WARMUP_CHILD", "1"));

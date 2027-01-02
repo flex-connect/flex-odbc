@@ -395,7 +395,8 @@ Green state: every case passes, exit 0, and the script prints
 
 Build jobs (`.github/workflows/ci.yml`):
 
-- `build_debug` (`Build (debug)`) runs formatting and lint, builds the test DLL
+- `lint` (`Lint`) runs workspace and custom-action formatting and lint.
+- `build_debug` (`Build (debug)`) builds the test DLL
   (`cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll`),
   the debug setup DLL, the debug harness/mock/rust-sidecar and debug perf tool
   (one cargo invocation), and the dm-proxy, and uploads

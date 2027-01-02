@@ -31,6 +31,13 @@ Amendment record (2027-01-01): CI speedup step 1 records in §5 how the CI
 `build-sdk.ps1 -SkipSample` call and the `scripts/perf.ps1` missing-path
 fail-fast. No decision changed and no new grill was run.
 
+Amendment record (2027-01-02): CI speedup lint moved workspace and custom-action
+formatting and clippy from `Build (debug)` and `installer_build` into the
+dedicated `Lint` job, and restored the warm-up child to the recorded workload
+arguments (stripping only `--out`, `--compare`, `--enforce`, and
+`--require-match`). §1 and §6 now name the `Lint` job's clippy pass and §5
+records the supersession. No decision changed and no new grill was run.
+
 ## Method
 
 Three independent read-only reviewers, one per lens:

@@ -1407,14 +1407,12 @@ run"), unless the test-only `FLEX_ODBC_PERF_NO_WARMUP=1` environment variable
 suppresses it (only the exact value `"1"` suppresses it; benchmark tests set it
 so they skip the extra process, and a recorded run leaves it unset):
 `lib.rs::run` spawns `current_exe()` once with the same arguments minus
-`--out <path>`, `--compare <path>`, `--enforce`, `--require-match`,
-`--scan-rows <N>`, `--skip-lob`, `--iterations <N>`, and `--warmup <N>`,
-appending `--skip-lob --scan-rows 1000 --iterations 1 --warmup 0`, with
-`FLEX_ODBC_PERF_WARMUP_CHILD=1`; the child runs the mock workload with
-that cheap scan, one iteration, no warmup, and no LOB phases (including its
-own `--serve` sidecar),
-writes no `--out` file, and does no comparison, and the parent then runs the
-recorded workload with its own `--serve` sidecar. The warm-up child's stdout is discarded and its stderr is
+`--out <path>`, `--compare <path>`, `--enforce`, and `--require-match`,
+preserving the recorded workload flags, with `FLEX_ODBC_PERF_WARMUP_CHILD=1`;
+the child runs the same full mock workload (including its own `--serve`
+sidecar), writes no `--out` file, and does no comparison, and the parent then
+runs the recorded workload with its own `--serve` sidecar. The warm-up child's
+stdout is discarded and its stderr is
 captured; a failing warm-up child aborts the parent with an error containing
 the child's stderr and exit 1. A process that sees
 `FLEX_ODBC_PERF_WARMUP_CHILD=1` skips spawning a warm-up child, and `--serve`
@@ -1945,10 +1943,11 @@ Per-scenario outcome:
     against a `--skip-lob` baseline) therefore errors naming the missing LOB
     phases; baseline and run phase sets must match.
   - The warm-up process run sequentially starts the perf sidecar twice
-    (warm-up child, then recorded parent run). The mock warm-up child is cheap
-    (`--skip-lob --scan-rows 1000 --iterations 1 --warmup 0`), so it adds
-    seconds rather than a second full benchmark. The recorded report and its
-    sample counts are unchanged.
+    (warm-up child, then recorded parent run). The mock warm-up child runs the
+    same full recorded workload (minus `--out`, `--compare`, `--enforce`, and
+    `--require-match`), so it roughly doubles benchmark work but warms every
+    phase, including LOB and the recorded iterations. The recorded report and
+    its sample counts are unchanged.
   - `mock_mode` is read from the inherited `MOCK_SIDECAR_MODE` by both the
     parent and the warm-up child with the same mapping (unset/empty/other →
     `"ok"`), so the recorded value stays consistent with the sidecar that
