@@ -135,11 +135,13 @@ Out of scope:
     restore-keys `${{ runner.os }}-cargo-deps-`.
   - Debug target cache when `target == 'debug'`: path `target/debug` plus
     `target/test-dll` when `test-dll == 'true'`, key
-    `${{ runner.os }}-cargo-debug-v2-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}-${{ hashFiles('sdk/**/*.rs', 'crates/**/*.rs', 'setup/**/*.rs', 'test-harness/**/*.rs', 'samples/**/*.rs', 'tools/**/*.rs', 'proto/**/*.proto', 'config/setup-schema.json', 'sdk/abi-tests/exported-symbols.txt', '**/build.rs') }}`
-    (CI032: the source hash uses explicit roots, never `**/*.rs`, which can
-    match `target/`), restore-keys `${{ runner.os }}-cargo-debug-v2-`; uses
-    `actions/cache` when `save-target == 'true'`, otherwise
-    `actions/cache/restore`.
+    `${{ runner.os }}-cargo-debug-v2-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}-${{ hashFiles('sdk/**/*.rs', 'crates/**/*.rs', 'setup/**/*.rs', 'test-harness/**/*.rs', 'samples/**/*.rs', 'tools/client-simulator/**/*.rs', 'tools/perf/**/*.rs', 'tools/dm-proxy/src/**/*.rs', 'proto/**/*.proto', 'config/setup-schema.json', 'sdk/abi-tests/exported-symbols.txt', 'tools/client-simulator/power-bi/direct-query/direct-query-cases.json', 'test-data/expected/sql-normalization.json', 'setup/flex_odbc_setup.def', 'test-harness/app.manifest', '**/build.rs') }}`
+    (CI032: the source hash uses explicit roots, never `**/*.rs` or
+    `tools/**/*.rs`, which can match generated files under `target/`; it
+    includes the compile-time inputs `direct-query-cases.json`,
+    `sql-normalization.json`, `flex_odbc_setup.def`, and `app.manifest`),
+    restore-keys `${{ runner.os }}-cargo-debug-v2-`; uses `actions/cache` when
+    `save-target == 'true'`, otherwise `actions/cache/restore`.
   - Release target cache when `target == 'release'`: path `target/release`, key
     `${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}`,
     restore-keys `${{ runner.os }}-cargo-release-`; uses `actions/cache` when
@@ -226,7 +228,8 @@ by the tester. Hermetic: reads repository files only.
   `target == 'debug'`/`'release'`, `test-dll == 'true'` adding
   `target/test-dll`) with `save-target == 'true'` choosing `actions/cache` vs
   `actions/cache/restore`; the debug key is the CI032 `cargo-debug-v2-` key
-  with the explicit source-root hash and no `**/*.rs`; `ci.yml` has 7 uses
+  with the explicit source-root and compile-time-input hash and no `**/*.rs`
+  or `tools/**/*.rs`; `ci.yml` has 7 uses
   with the per-job inputs above (only `build_debug` sets `save-deps: 'true'`;
   `build_release` sets `save-target: 'true'` and neither sets `save`); none of
   those 7 consumer jobs uses `actions/cache` inline (`dependency_scan`'s CI9
