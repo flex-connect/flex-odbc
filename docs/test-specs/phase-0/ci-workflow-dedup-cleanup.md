@@ -135,13 +135,13 @@ Out of scope:
     restore-keys `${{ runner.os }}-cargo-deps-`.
   - Debug target cache when `target == 'debug'`: path `target/debug` plus
     `target/test-dll` when `test-dll == 'true'`, key
-    `${{ runner.os }}-cargo-debug-v2-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}-${{ hashFiles('sdk/**/*.rs', 'crates/**/*.rs', 'setup/**/*.rs', 'test-harness/**/*.rs', 'samples/**/*.rs', 'tools/client-simulator/**/*.rs', 'tools/perf/**/*.rs', 'proto/**/*.proto', 'config/setup-schema.json', 'sdk/abi-tests/exported-symbols.txt', 'tools/client-simulator/power-bi/direct-query/direct-query-cases.json', 'test-data/expected/sql-normalization.json', 'setup/flex_odbc_setup.def', 'test-harness/app.manifest', '**/build.rs') }}`
+    `${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}-${{ hashFiles('sdk/**/*.rs', 'crates/**/*.rs', 'setup/**/*.rs', 'test-harness/**/*.rs', 'samples/**/*.rs', 'tools/client-simulator/**/*.rs', 'tools/perf/**/*.rs', 'proto/**/*.proto', 'config/setup-schema.json', 'sdk/abi-tests/exported-symbols.txt', 'tools/client-simulator/power-bi/direct-query/direct-query-cases.json', 'test-data/expected/sql-normalization.json', 'setup/flex_odbc_setup.def', 'test-harness/app.manifest', '**/build.rs') }}`
     (CI032: the source hash uses explicit roots, never `**/*.rs` or
     `tools/**/*.rs`, which can match generated files under a nested
     standalone-workspace target such as `tools/dm-proxy/target/`; it includes
     the compile-time inputs `direct-query-cases.json`,
     `sql-normalization.json`, `flex_odbc_setup.def`, and `app.manifest`),
-    restore-keys `${{ runner.os }}-cargo-debug-v2-`; uses `actions/cache` when
+    restore-keys `${{ runner.os }}-cargo-debug-`; uses `actions/cache` when
     `save-target == 'true'`, otherwise `actions/cache/restore`.
   - Release target cache when `target == 'release'`: path `target/release`, key
     `${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}`,
@@ -230,7 +230,7 @@ by the tester. Hermetic: reads repository files only.
   debug and release target cache blocks (path, key, restore-keys,
   `target == 'debug'`/`'release'`, `test-dll == 'true'` adding
   `target/test-dll`) with `save-target == 'true'` choosing `actions/cache` vs
-  `actions/cache/restore`; the debug key is the CI032 `cargo-debug-v2-` key
+  `actions/cache/restore`; the debug key is the CI032 `cargo-debug-` key
   with the explicit source-root and compile-time-input hash and no `**/*.rs`
   or `tools/**/*.rs`; `ci.yml` has 7 uses
   with the per-job inputs above (only `build_debug` sets `save-deps: 'true'`;

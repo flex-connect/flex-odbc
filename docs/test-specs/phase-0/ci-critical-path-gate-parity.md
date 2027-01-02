@@ -166,7 +166,7 @@ Out of scope:
   client-simulator tests load the staged binaries without a cargo rebuild.
 - Rationale (note 2027-01-01: the cache key now hashes `Cargo.lock`, every
   `Cargo.toml`, and `rust-toolchain.toml`; note 2027-01-02 CI032: the debug
-  key is `cargo-debug-v2-<lock/manifest/toolchain hash>-<source hash>` over
+  key is `cargo-debug-<lock/manifest/toolchain hash>-<source hash>` over
   explicit source roots): `build_debug` is the only saver of the debug target
   cache; a `needs: changes` job can start before
   that cache is saved and rebuild from scratch. The wait buys the warm cache
