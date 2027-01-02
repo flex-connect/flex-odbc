@@ -18,7 +18,9 @@ Amendment record (2026-12-29): the owner accepted testing finding TST006 in
 `scripts/gate.ps1` and the CI `Build (debug)` job's clippy pass include
 `flex-odbc-perf`, and the CI `Perf tests` job runs
 `cargo test -p flex-odbc-perf -- --test-threads=1`. No new grill was run; the
-amendment was directed by the owner-accepted TST006 finding.
+amendment was directed by the owner-accepted TST006 finding. Superseded
+2027-01-02: the clippy pass moved from `Build (debug)` to the dedicated `Lint`
+job (see the 2027-01-02 amendment record below).
 
 Amendment record (2026-12-31): the owner promoted the CI `perf` job to a
 required check (Stage 3, `CI024-perf-ci-stage2-compare-enforce`),
@@ -30,6 +32,13 @@ Amendment record (2027-01-01): CI speedup step 1 records in §5 how the CI
 `Install Rust` and dropping the release cargo cache) — plus the
 `build-sdk.ps1 -SkipSample` call and the `scripts/perf.ps1` missing-path
 fail-fast. No decision changed and no new grill was run.
+
+Amendment record (2027-01-02): CI speedup lint moved workspace and custom-action
+formatting and clippy from `Build (debug)` and `installer_build` into the
+dedicated `Lint` job, and restored the warm-up child to the recorded workload
+arguments (stripping only `--out`, `--compare`, `--enforce`, and
+`--require-match`). §1 and §6 now name the `Lint` job's clippy pass and §5
+records the supersession. No decision changed and no new grill was run.
 
 ## Method
 

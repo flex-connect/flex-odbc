@@ -11,7 +11,8 @@
   ([grill notes](grill-notes/0016-performance-benchmarking-grill-notes.md)); §1 and §6
   amended in place by owner decision 2026-12-29 (TST006); §5 and §8 amended in
   place by owner decision 2026-12-31 (Stage 3 promotion); §5 runtime note added
-  2027-01-01 (CI speedup step 1)
+  2027-01-01 (CI speedup step 1); §1, §5, and §6 amended in place 2027-01-02
+  (CI speedup lint and full warm-up)
 - **Wire impact:** none. The benchmark is a test tool. The mock's bench mode
   is a test-only process mode (an environment variable), not a protocol
   change.
@@ -45,7 +46,7 @@ SDK crate for the in-process mode and loads the built DLL with
 `libloading` for the export path, and drives the Driver Manager with
 `odbc32` when asked. The crate is a workspace member so
 `cargo run -p flex-odbc-perf` works from the repository root.
-`scripts/gate.ps1` and the CI `Build (debug)` job's clippy pass include
+`scripts/gate.ps1` and the CI `Lint` job's clippy pass include
 `flex-odbc-perf`, and the CI `Perf tests` job runs
 `cargo test -p flex-odbc-perf -- --test-threads=1`. Both
 `cargo test --workspace` invocations in `scripts/test.ps1` still pass
@@ -242,6 +243,14 @@ recorded iteration count twice; the mock child keeps `--skip-lob --scan-rows
 recorded workload, phase names, baselines, and the 200% tolerance are
 unchanged.
 
+Warm-up supersession (2027-01-02, CI speedup lint): the cheap warm-up settings
+in the 2026-12-24, 2026-12-26, and 2027-01-01 step 2 notes above are withdrawn.
+The warm-up child receives the recorded arguments minus `--out <path>`,
+`--compare <path>`, `--enforce`, and `--require-match`, so it runs the full
+local, mock, or sidecar workload; the child still writes no report and does no
+comparison. This restores a fully warmed process; the recorded workload, phase
+names, baselines, and the 200% tolerance are unchanged.
+
 Single-phase retry (2026-12-24): when a matched comparison reports a regressed
 phase, the tool re-runs only that phase on a fresh connection before failing —
 up to 3 retries per phase, a 1 s cooldown before each retry, and a 120 s total
@@ -270,7 +279,7 @@ change remains an owner decision recorded in `docs/deferred.md`.
 The benchmark adds no native dependency to the workspace. It uses the existing
 SDK, `libloading`, and `odbc32`. The mock bench mode is test-only.
 `tools/perf` is a workspace member: `scripts/gate.ps1` and the CI
-`Build (debug)` job's clippy pass include `flex-odbc-perf`; both
+`Lint` job's clippy pass include `flex-odbc-perf`; both
 `cargo test --workspace` invocations in `scripts/test.ps1` still pass
 `--exclude flex-odbc-perf`; and the CI `Perf tests` job runs
 `cargo test -p flex-odbc-perf -- --test-threads=1`. CI still builds the crate

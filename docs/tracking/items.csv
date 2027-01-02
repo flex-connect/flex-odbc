@@ -1,6 +1,6 @@
 id,kind,state,track,priority,effort,date,title,task,pr,plan,updated
-WFL118-mailbox-deferred-followups,issue,open,workflow,low,M,2027-01-02,"mailbox follow-ups for reused ids, manual cleanup, Windows id collisions, severity, and message fields",,#1236,,2027-01-02
-WFL117-coder-tester-reviewer-mailbox,issue,open,workflow,low,M,2027-01-01,"coder, tester, and reviewer exchange messages through the architect's context; use a file-based per-task mailbox instead",,#1236,,2027-01-02
+WFL118-mailbox-deferred-followups,issue,open,workflow,low,M,2027-01-02,"mailbox follow-ups for reused ids, manual cleanup, Windows id collisions, severity, and message fields",,,,2027-01-02
+WFL117-coder-tester-reviewer-mailbox,issue,open,workflow,low,M,2027-01-01,"coder, tester, and reviewer exchange messages through the architect's context; use a file-based per-task mailbox instead",,,,2027-01-02
 ARC037-odbc-function-five-layer-edits,grooming,deferred,architecture,medium,L,2026-12-27,each ODBC function forces edits across five layers and three languages,,,PT-22,2026-12-31
 TST019-process-global-test-state,grooming,deferred,testing,medium,M,2026-12-27,"process-global test state forces single-threaded, flaky tests",,,PT-30,2026-12-31
 CI001-ci-docs-only-rust-read,issue,resolved,ci,high,M,2026-12-31,ci.yml docs-only classification ignores Rust-read docs,,#1187,,2026-12-31
@@ -25,6 +25,7 @@ WFL050-fixture-freeze-main-delivery,grooming,resolved,workflow,high,L,2026-12-27
 WFL051-one-function-per-pr-bundles,grooming,resolved,workflow,high,L,2026-12-27,"""one ODBC function per PR"" is the rule, but recent PRs are large bundles",,#1118,PT-21,2026-12-31
 WFL052-lint-guardrails-crate-opt-in,grooming,resolved,workflow,high,M,2026-12-27,"lint guardrails are narrow, and 6 of 11 crates do not opt in",,#1120,PT-20,2026-12-31
 CI028-ci-speedup-step3,issue,resolved,ci,medium,M,2027-01-02,CI speedup step 3: run test binaries in parallel processes,,#1242,,2027-01-02
+CI029-ci-speedup-lint-warmup,issue,resolved,ci,medium,M,2027-01-02,CI speedup: move lint into a dedicated Lint job and restore full perf warm-up,,#1244,,2027-01-02
 DOC225-docs-cleanup-readmes,issue,resolved,docs,medium,L,2027-01-02,"READMEs are lengthy, duplicated, and carry stale facts",,#1243,,2027-01-02
 CI025-perf-benchmark-tests-speedup,issue,resolved,ci,medium,M,2027-01-01,Perf benchmark tests take 204-236 s; shrink test datasets and iterations,,#1229,,2027-01-01
 CI026-ci-speedup-step1,issue,resolved,ci,medium,M,2027-01-01,CI speedup step 1: reuse the release perf artifact and merge debug Rust builds,,#1237,,2027-01-02

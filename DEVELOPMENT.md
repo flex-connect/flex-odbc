@@ -354,8 +354,10 @@ The query baselines under `test-data/expected/` are SQL Server captures:
 
 ## Formatting and lint
 
-`cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D
-warnings` must pass; `.\scripts\gate.ps1` runs both. See
+`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D
+warnings`, `cargo fmt --manifest-path installer\custom-action\Cargo.toml -- --check`,
+and `cargo clippy --manifest-path installer\custom-action\Cargo.toml -- -D warnings`
+must pass; `.\scripts\gate.ps1` runs all four. See
 [CONTRIBUTING.md](./CONTRIBUTING.md#before-you-submit).
 
 ## Agent tooling

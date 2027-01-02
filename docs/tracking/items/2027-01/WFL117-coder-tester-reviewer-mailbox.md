@@ -56,7 +56,7 @@ updated: 2027-01-02
   re-review.
 - Non-goal: true peer-to-peer messaging (the Claude Code experimental agent
   teams mode), because it would bypass the architect checkpoint.
-- PR: #1236
+- Landed in: PR #1236 (item stays open for the after measurement)
 - Progress (2027-01-02): defined the per-task mailbox
   `.local/queue/tasks/<id>/msgs/` and the structured message format (`from`,
   `to`, `type`: `spec-defect` | `revision` | `finding` | `fix` | `decision`,

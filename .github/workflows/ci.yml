@@ -37,7 +37,7 @@ env:
   # rust-toolchain.toml lists rustfmt and clippy, so rustup lazily downloads
   # them the first time cargo runs in a job that installed only the minimal
   # toolchain. Pin the installed toolchain so jobs that do not need those
-  # components skip the download; Build still installs them explicitly.
+  # components skip the download; Lint installs rustfmt and clippy explicitly.
   RUSTUP_TOOLCHAIN: "1.100.1"
 
 jobs:
@@ -280,6 +280,39 @@ jobs:
       - name: Fuzz dependency and supply-chain scan
         run: cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml check advisories licenses sources
 
+  lint:
+    name: Lint
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Rust
+        uses: ./.github/actions/install-rust
+        with:
+          components: rustfmt, clippy
+
+      # Restore-only: Build (debug) saves the shared dependency and debug
+      # target caches for the other jobs.
+      - name: Cache Cargo
+        uses: ./.github/actions/cargo-cache
+        with:
+          target: debug
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Check custom action formatting
+        run: cargo fmt --manifest-path installer\custom-action\Cargo.toml -- --check
+
+      - name: Lint custom action
+        run: cargo clippy --manifest-path installer\custom-action\Cargo.toml -- -D warnings
+
   build_debug:
     name: Build (debug)
     # Build (debug) waits only for change detection. Docs checks and Script
@@ -294,8 +327,6 @@ jobs:
 
       - name: Install Rust
         uses: ./.github/actions/install-rust
-        with:
-          components: rustfmt, clippy
 
       # The shared dependency cache and the debug target cache are saved by
       # this job only; every other job restores them.
@@ -306,12 +337,6 @@ jobs:
           save-target: 'true'
           target: debug
           test-dll: 'true'
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Lint
-        run: cargo clippy --workspace --all-targets -- -D warnings
 
       # The ADR 0008 decision 11 test DLL carries the test-only trust-root seam.
       # It is a separate artifact; the release DLL stays system-store-only.
@@ -462,19 +487,11 @@ jobs:
 
       - name: Install Rust
         uses: ./.github/actions/install-rust
-        with:
-          components: rustfmt, clippy
 
       - name: Install .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           dotnet-version: 10.0.x
-
-      - name: Check custom action formatting
-        run: cargo fmt --manifest-path installer\custom-action\Cargo.toml -- --check
-
-      - name: Lint custom action
-        run: cargo clippy --manifest-path installer\custom-action\Cargo.toml -- -D warnings
 
       - name: Stage release binaries
         shell: pwsh

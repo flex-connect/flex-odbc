@@ -323,10 +323,11 @@ scope, and the governing ADR/contract constraint.
   (`tools/perf/src/lib.rs:54,93,103,109,149`); refreshed max local spread 1.50×
   (`local.info`), max mock 2.23× (`mock.info.dbms`, below the gate floor); all
   within 200%.
-- **Note (2027-01-01, CI speedup step 2):** the `--local` warm-up child now
-  also strips `--iterations`/`--warmup` and runs `--iterations 1 --warmup 0`,
-  matching the mock child's cheap warm-up; recorded runs and tolerances are
-  unchanged.
+- **Note (2027-01-02, CI speedup lint):** the full warm-up is restored; the
+  warm-up child receives the recorded arguments minus `--out`, `--compare`,
+  `--enforce`, and `--require-match`, and runs the full local, mock, or sidecar
+  workload (superseding the 2027-01-01 cheap warm-up). Recorded runs and
+  tolerances are unchanged.
 
 ### PRF002 — The comparison key omits every setting that changes the workload (high)
 
@@ -498,8 +499,9 @@ scope, and the governing ADR/contract constraint.
   reduction (2026-12-24): the mock job passes `-ScanRows` equal to the
   merge-base mock baseline's `scan_rows` (the capture job passes `-ScanRows
   100000`, which takes effect on the first PR after the refreshed baseline
-  lands on main), the mock warm-up child runs `--skip-lob --scan-rows 1000`,
-  the `build` job builds `flex-odbc-perf` in release so the shared cache
+  lands on main), the mock warm-up child's `--skip-lob --scan-rows 1000` was
+  superseded on 2027-01-02 by the full recorded warm-up, the `build` job builds
+  `flex-odbc-perf` in release so the shared cache
   carries it, and the LOB workload serves 600 rows (120 MB); the mock baseline
   is re-captured with `-ScanRows 100000`. Single-phase retry (2026-12-24): a
   matched regression re-runs only the regressed phases on a fresh connection
@@ -522,9 +524,9 @@ scope, and the governing ADR/contract constraint.
   `Performance benchmark`; `:1031` local `-Compare -Enforce -RequireMatch`;
   `:1052` mock `--dll` `-Compare -Enforce -RequireMatch`; `:1067`
   `perf-reports` artifact. Base `2120401d` adds the After Build change above.
-  Note (2027-01-01, CI speedup step 2): the `--local` warm-up child also runs
-  `--iterations 1 --warmup 0`; the recorded workload, baselines, and tolerance
-  are unchanged.
+  Note (2027-01-02, CI speedup lint): the warm-up child runs the full recorded
+  workload (the 2027-01-01 cheap warm-up is superseded); the recorded workload,
+  baselines, and tolerance are unchanged.
 
 ### PRF005 — Chunked `SQLGetData` re-decodes and re-encodes the whole value on every call (medium)
 

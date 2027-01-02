@@ -1540,13 +1540,13 @@ function Invoke-GateSelfTests {
     $installRustJobInputsOk = $true
     $installRustInputDetail = ''
     foreach ($job in @(
-            'dependency_scan', 'build_debug', 'build_release', 'installer_build', 'unit_test',
+            'dependency_scan', 'lint', 'build_debug', 'build_release', 'installer_build', 'unit_test',
             'client-simulator', 'abi_test', 'conformance', 'samples_rust', 'perf')) {
         $block = [string](Get-CiYamlJobBlock $ciText $job)
         $use = Get-CiActionUseBlock $block './.github/actions/install-rust'
         if (-not $use) { $installRustJobInputsOk = $false; $installRustInputDetail = "missing use in $job"; break }
         $components = Get-CiActionWithValue $use 'components'
-        if ($job -in @('build_debug', 'installer_build')) {
+        if ($job -eq 'lint') {
             if ($components -ne 'rustfmt, clippy') { $installRustJobInputsOk = $false; $installRustInputDetail = "$job components '$components'"; break }
         } elseif ($null -ne $components) {
             $installRustJobInputsOk = $false
@@ -1555,7 +1555,7 @@ function Invoke-GateSelfTests {
         }
     }
     $installRustInlineOk = $ciText -notmatch 'dtolnay/rust-toolchain'
-    Assert-Gate 'ci-install-rust-action' ($installRustActionOk -and ($installRustUses -eq 10) -and $installRustJobInputsOk -and $installRustInlineOk) ("action=$installRustActionOk uses=$installRustUses per_job=$installRustJobInputsOk ($installRustInputDetail) no_inline=$installRustInlineOk")
+    Assert-Gate 'ci-install-rust-action' ($installRustActionOk -and ($installRustUses -eq 11) -and $installRustJobInputsOk -and $installRustInlineOk) ("action=$installRustActionOk uses=$installRustUses per_job=$installRustJobInputsOk ($installRustInputDetail) no_inline=$installRustInlineOk")
 
     # CI007-ci-cargo-cache-duplication: cargo-cache composite action.
     $cargoCachePath = Join-Path $RepoRoot '.github\actions\cargo-cache\action.yml'
@@ -1618,6 +1618,7 @@ function Invoke-GateSelfTests {
     $cargoCacheInlineOk = $true
     foreach ($spec in @(
             @{ Job = 'build_debug'; SaveDeps = 'true'; SaveTarget = 'true'; Target = 'debug'; TestDll = 'true' },
+            @{ Job = 'lint'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = $null },
             @{ Job = 'build_release'; SaveDeps = $null; SaveTarget = 'true'; Target = 'release'; TestDll = $null },
             @{ Job = 'unit_test'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = $null },
             @{ Job = 'client-simulator'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = 'true' },
@@ -1644,7 +1645,63 @@ function Invoke-GateSelfTests {
             break
         }
     }
-    Assert-Gate 'ci-cargo-cache-action' ($cargoCacheActionOk -and ($cargoCacheUses -eq 7) -and $cargoCacheJobInputsOk -and $cargoCacheInlineOk) ("action=$cargoCacheActionOk uses=$cargoCacheUses per_job=$cargoCacheJobInputsOk ($cargoCacheInputDetail) no_inline=$cargoCacheInlineOk")
+    Assert-Gate 'ci-cargo-cache-action' ($cargoCacheActionOk -and ($cargoCacheUses -eq 8) -and $cargoCacheJobInputsOk -and $cargoCacheInlineOk) ("action=$cargoCacheActionOk uses=$cargoCacheUses per_job=$cargoCacheJobInputsOk ($cargoCacheInputDetail) no_inline=$cargoCacheInlineOk")
+
+    # CI029-ci-speedup-lint: dedicated Lint job owns workspace and custom-action formatting and clippy.
+    $ciLintBlock = [string](Get-CiYamlJobBlock $ciText 'lint')
+    $ciLintDebugBlock = [string](Get-CiYamlJobBlock $ciText 'build_debug')
+    $ciLintInstallerBlock = [string](Get-CiYamlJobBlock $ciText 'installer_build')
+    $ciLintNameOk = $ciLintBlock -match '(?m)^    name:\s*Lint\s*$'
+    $ciLintNeedsOk = $ciLintBlock -match '(?m)^    needs:\s*changes\s*$'
+    $ciLintIfMatch = [regex]::Match($ciLintBlock, '(?m)^    if:\s*(.+?)\s*$')
+    $ciDebugIfMatch = [regex]::Match($ciLintDebugBlock, '(?m)^    if:\s*(.+?)\s*$')
+    $ciLintIfOk = $ciLintIfMatch.Success -and $ciDebugIfMatch.Success -and
+        ($ciLintIfMatch.Groups[1].Value -eq $ciDebugIfMatch.Groups[1].Value)
+    $ciLintRunnerOk = $ciLintBlock -match '(?m)^    runs-on:\s*windows-latest\s*$'
+    $ciLintTimeoutOk = $ciLintBlock -match '(?m)^    timeout-minutes:\s*30\s*$'
+    $ciLintCheckoutOk = $ciLintBlock -match 'uses:\s*actions/checkout@'
+    $ciLintInstallRustUse = [string](Get-CiActionUseBlock $ciLintBlock './.github/actions/install-rust')
+    $ciLintComponentsOk = ($ciLintInstallRustUse.Length -gt 0) -and
+        ((Get-CiActionWithValue $ciLintInstallRustUse 'components') -eq 'rustfmt, clippy')
+    $ciLintCacheUse = [string](Get-CiActionUseBlock $ciLintBlock './.github/actions/cargo-cache')
+    $ciLintCacheOk = ($ciLintCacheUse.Length -gt 0) -and
+        ((Get-CiActionWithValue $ciLintCacheUse 'target') -eq 'debug') -and
+        ($null -eq (Get-CiActionWithValue $ciLintCacheUse 'save')) -and
+        ($null -eq (Get-CiActionWithValue $ciLintCacheUse 'save-deps')) -and
+        ($null -eq (Get-CiActionWithValue $ciLintCacheUse 'save-target')) -and
+        ($null -eq (Get-CiActionWithValue $ciLintCacheUse 'test-dll'))
+    $ciLintWorkspaceFmtOk = $ciLintBlock -match '(?m)^\s*run:\s*cargo fmt --all -- --check\s*$'
+    $ciLintWorkspaceClippyOk = $ciLintBlock -match '(?m)^\s*run:\s*cargo clippy --workspace --all-targets -- -D warnings\s*$'
+    $ciLintCustomFmtOk = $ciLintBlock -match '(?m)^\s*run:\s*cargo fmt --manifest-path installer\\custom-action\\Cargo\.toml -- --check\s*$'
+    $ciLintCustomClippyOk = $ciLintBlock -match '(?m)^\s*run:\s*cargo clippy --manifest-path installer\\custom-action\\Cargo\.toml -- -D warnings\s*$'
+    $ciLintNoInlineOk = ($ciLintBlock -notmatch 'actions/cache') -and
+        ($ciLintBlock -notmatch 'dtolnay/rust-toolchain')
+    $ciLintDebugInstallRustUse = [string](Get-CiActionUseBlock $ciLintDebugBlock './.github/actions/install-rust')
+    $ciLintInstallerInstallRustUse = [string](Get-CiActionUseBlock $ciLintInstallerBlock './.github/actions/install-rust')
+    $ciLintConsumersCleanOk = ($ciLintDebugBlock -notmatch 'cargo\s+fmt\b') -and
+        ($ciLintDebugBlock -notmatch 'cargo\s+clippy\b') -and
+        ($null -eq (Get-CiActionWithValue $ciLintDebugInstallRustUse 'components')) -and
+        ($ciLintInstallerBlock -notmatch 'cargo\s+fmt\b') -and
+        ($ciLintInstallerBlock -notmatch 'cargo\s+clippy\b') -and
+        ($null -eq (Get-CiActionWithValue $ciLintInstallerInstallRustUse 'components'))
+    $ciLintOtherJobsCleanOk = $true
+    foreach ($ciLintJobName in $ciJobNames) {
+        if ($ciLintJobName -eq 'lint') { continue }
+        $ciLintJobBlock = [string](Get-CiYamlJobBlock $ciText $ciLintJobName)
+        if ($ciLintJobBlock -match '\bcargo\s+(?:fmt|clippy)\b') {
+            $ciLintOtherJobsCleanOk = $false
+        }
+    }
+    Assert-Gate 'ci-lint-job' ($ciLintNameOk -and $ciLintNeedsOk -and $ciLintIfOk -and $ciLintRunnerOk -and
+        $ciLintTimeoutOk -and $ciLintCheckoutOk -and $ciLintComponentsOk -and $ciLintCacheOk -and
+        $ciLintWorkspaceFmtOk -and $ciLintWorkspaceClippyOk -and $ciLintCustomFmtOk -and
+        $ciLintCustomClippyOk -and $ciLintNoInlineOk -and $ciLintConsumersCleanOk -and
+        $ciLintOtherJobsCleanOk) ("name=$ciLintNameOk needs=$ciLintNeedsOk if=$ciLintIfOk runner=$ciLintRunnerOk timeout=$ciLintTimeoutOk checkout=$ciLintCheckoutOk components=$ciLintComponentsOk cache=$ciLintCacheOk fmt=$ciLintWorkspaceFmtOk clippy=$ciLintWorkspaceClippyOk custom_fmt=$ciLintCustomFmtOk custom_clippy=$ciLintCustomClippyOk no_inline=$ciLintNoInlineOk consumers_clean=$ciLintConsumersCleanOk other_jobs_clean=$ciLintOtherJobsCleanOk")
+
+    $gateLintText = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'gate.ps1')
+    $gateLintCustomFmtOk = $gateLintText -match '(?m)^\s*cargo fmt --manifest-path installer\\custom-action\\Cargo\.toml -- --check\s*$'
+    $gateLintCustomClippyOk = $gateLintText -match '(?m)^\s*cargo clippy --manifest-path installer\\custom-action\\Cargo\.toml -- -D warnings\s*$'
+    Assert-Gate 'gate-lint-custom-action' ($gateLintCustomFmtOk -and $gateLintCustomClippyOk) ("custom_fmt=$gateLintCustomFmtOk custom_clippy=$gateLintCustomClippyOk")
 
     # CI008-rust-sample-rebuilds-sidecar: samples_rust uses the staged rust-sidecar.exe instead of rebuilding.
     $samplesRustBlock = [string](Get-CiYamlJobBlock $ciText 'samples_rust')
@@ -1878,6 +1935,11 @@ try {
             if ($LASTEXITCODE -ne 0) {
                 throw "cargo fmt failed with exit code $LASTEXITCODE"
             }
+            Write-Host "Running cargo fmt (custom action)..." -ForegroundColor Cyan
+            cargo fmt --manifest-path installer\custom-action\Cargo.toml -- --check
+            if ($LASTEXITCODE -ne 0) {
+                throw "cargo fmt (custom action) failed with exit code $LASTEXITCODE"
+            }
         } finally {
             Write-StageTiming 'fmt' $fmtTimer
         }
@@ -1891,6 +1953,11 @@ try {
             cargo clippy --workspace --all-targets -- -D warnings
             if ($LASTEXITCODE -ne 0) {
                 throw "cargo clippy failed with exit code $LASTEXITCODE"
+            }
+            Write-Host "Running cargo clippy (custom action)..." -ForegroundColor Cyan
+            cargo clippy --manifest-path installer\custom-action\Cargo.toml -- -D warnings
+            if ($LASTEXITCODE -ne 0) {
+                throw "cargo clippy (custom action) failed with exit code $LASTEXITCODE"
             }
         } finally {
             Write-StageTiming 'clippy' $clippyTimer

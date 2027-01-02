@@ -72,6 +72,30 @@ pub(crate) const DEFAULT_WARMUP: usize = 5;
 pub(crate) const DEFAULT_SCAN_ROWS: usize = 1_000_000;
 pub(crate) const DEFAULT_ENVIRONMENTS: usize = 4;
 
+/// Whether a flag consumes the next argument as its value.
+///
+/// `parse_args`, `parse_serve`, and warm-up argument stripping share this
+/// predicate so they cannot disagree about which values belong to flags.
+pub(crate) fn flag_takes_value(flag: &str) -> bool {
+    matches!(
+        flag,
+        "--target"
+            | "--sidecar"
+            | "--dll"
+            | "--dsn"
+            | "--iterations"
+            | "--warmup"
+            | "--scan-rows"
+            | "--environments"
+            | "--out"
+            | "--compare"
+            | "--tls-cert"
+            | "--tls-key"
+            | "--bind"
+            | "--token-file"
+    )
+}
+
 /// Parse the process arguments. The first element is the program name.
 #[allow(clippy::too_many_lines)]
 // Every flag is parsed in one pass so duplicate and conflict errors stay in
@@ -434,6 +458,9 @@ fn parse_serve(args: &[OsString]) -> Result<Parsed, String> {
 }
 
 fn next_value(args: &[OsString], index: &mut usize, flag: &str) -> Result<OsString, String> {
+    if !flag_takes_value(flag) {
+        return Err(format!("{flag} does not take a value"));
+    }
     *index += 1;
     args.get(*index)
         .cloned()
@@ -451,4 +478,18 @@ fn parse_count(flag: &str, value: &OsString, minimum: usize) -> Result<usize, St
         return Err(format!("{flag} must be at least {minimum}, got {parsed}"));
     }
     usize::try_from(parsed).map_err(|_| format!("{flag} value {parsed} is out of range"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_value_rejects_flag_without_value() {
+        let args = vec![OsString::from("--local")];
+        let mut index = 0;
+        let error = next_value(&args, &mut index, "--local").expect_err("a usage error");
+        assert_eq!(error, "--local does not take a value");
+        assert_eq!(index, 0);
+    }
 }
