@@ -1,19 +1,16 @@
 # Strategic direction: next bets
 
-This page records the options for what to build after the Java/Power BI
-milestone and the recommendation among them. It is a decision document, not a
-commitment: the tracking items in [`tracking/README.md`](../tracking/README.md)
-stay the implementation record, and each bet below becomes a queue task only
-once it is accepted.
+This page records the options for what to build after the v0.1.1 release and
+the recommendation among them. It is a decision document, not a commitment:
+the tracking items in [`tracking/README.md`](../tracking/README.md) stay the
+implementation record, and each bet below becomes a queue task only once it is
+accepted.
 
 ## Where the project stands
 
-- The host exports 96 entrypoints against ODBC 3.5; phases 0–5 and 8–11 have
-  landed and phases 6, 7, and 12 are in progress with tracked deferred items
-  ([`phases.md`](./phases.md), [`odbc-support.md`](./odbc-support.md)).
-- Power BI Desktop works end to end against the Rust host and the H2-backed Java
-  sidecar, for both Import and DirectQuery
-  ([`java-power-bi-demo.md`](./java-power-bi-demo.md)).
+- The host exports 96 entrypoints against ODBC 3.5; phases 0–12 are delivered
+  with tracked deferred items ([`phases.md`](../archive/phases.md),
+  [`odbc-support.md`](./odbc-support.md)).
 - Known framework gaps: optimistic concurrency stays deferred, and the supported
   platform is 64-bit Windows only (Linux/unixODBC is #4).
 
@@ -40,10 +37,10 @@ Two pairings are coherent:
 
 ## Data-source gap analysis
 
-Status is as of late 2025 and must be re-verified before a bet is accepted; the
-ODBC driver landscape changes year to year.
+Status is as of early 2027 and must be re-verified before a bet is accepted;
+the ODBC driver landscape changes year to year.
 
-| Data source | ODBC status (late 2025) | Fit for flex-odbc | Verdict |
+| Data source | ODBC status (early 2027) | Fit for flex-odbc | Verdict |
 |---|---|---|---|
 | **Trino** | `trinodb/trino-odbc` is Apache-2.0 but self-described "partially implemented": Windows-only, Excel/Power BI only, no password auth, no wide-char, Core conformance only "close", low activity | Excellent — SQL engine, strong JDBC, large BI demand | **Best target** |
 | **StarRocks** | No native driver; relies on MySQL Connector/ODBC, which has wire-version and CVE problems | Good — SQL, JDBC, large APAC BI use | Strong second |

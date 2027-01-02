@@ -55,9 +55,39 @@ It runs `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
 [DEVELOPMENT.md](./DEVELOPMENT.md#test-strategy) for the test tiers and where a
 test belongs.
 
-- Add tests for new behaviour.
 - For a new ODBC entrypoint, follow the test-first workflow in
   [CLAUDE.md](./CLAUDE.md#specification-precedence-and-test-first-workflow).
+
+## Shell commands
+
+The interactive shell is PowerShell 7 (`pwsh`) on 64-bit Windows. The Bash tool
+and a user's `!` prefix run Git Bash, a different language: match the syntax to
+where the command runs, and label every code fence `powershell` or `bash`.
+
+- PowerShell: backtick for continuation, `$env:NAME` for environment variables,
+  `.\script.ps1` for a local script, backslash paths. Git Bash: backslash at
+  end of line for continuation, `$NAME` environment variables, `./script.sh`,
+  forward-slash paths; a backtick starts command substitution, not a
+  continuation.
+- Never paste a multi-line PowerShell command into `!` or the Bash tool.
+- Run `cargo`, `dotnet`, and `mvn` through PowerShell. Git Bash resolves `link`
+  to coreutils' `/usr/bin/link`, so the MSVC linker fails with a misleading
+  error.
+- Use `pwsh` in any command shown to the user; do not hand out
+  `powershell.exe` (Windows PowerShell 5.1) commands unless 5.1 is the target.
+
+## Code style
+
+- Rust edition 2024. Follow ODBC names; wrappers drop the `SQL` prefix
+  (`SQLDriverConnect` → `driver_connect`). Do not invent `try_` or `_raw`.
+  `cargo fmt` and `cargo clippy --workspace --all-targets -- -D warnings` must
+  pass.
+- Place host code by object and domain, not by function (ADR 0003); tests stay
+  flat and domain-named (D16).
+- Comments describe current behavior. No history comments ("legacy",
+  "formerly", "used to"); history belongs in the ADR and git.
+- Add tests for new behavior, and update `BUILD.md` / `DEVELOPMENT.md` when
+  behavior or commands change.
 
 ## License
 

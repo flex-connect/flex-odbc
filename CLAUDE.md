@@ -169,9 +169,9 @@ Guardrails:
 
 ## Repository map
 
-`DEVELOPMENT.md`; `docs/developer/ai-assisted-development.md` §14.
+`DEVELOPMENT.md`.
 
-## Working conventions (detail: `docs/developer/ai-assisted-development.md` §15)
+## Working conventions
 
 - PowerShell 7 (`pwsh`) on Windows; label fences `powershell` or `bash`;
   run `cargo`, `dotnet`, `mvn` through PowerShell.

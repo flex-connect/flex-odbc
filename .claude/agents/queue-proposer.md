@@ -21,7 +21,7 @@ not write the live queue, implement, commit, push, build, or run tests.
   items in `docs/tracking/items.csv` (filter/search; do not read the whole
   file), and the phase's test specs. Plan from tracking items, not from the
   archived roadmap; D18 is in `docs/adr/0045-development-decisions.md` and
-  phases are in `docs/developer/phases.md`.
+  phases are in `docs/archive/phases.md`.
 - Read the live queue the wrapper passes, read-only. A missing queue is an
   empty task list. Never write `tasks.json`, never take its lock, and never
   create it.

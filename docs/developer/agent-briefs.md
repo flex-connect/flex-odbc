@@ -12,7 +12,7 @@ only) are in `.claude/skills/odbc-test-author/SKILL.md`. Decision ids
 
 ```text
 Target: <function> (Phase <n>).
-Read the phase entry in docs/developer/phases.md.
+Read the phase entry in docs/archive/phases.md.
 Read .claude/agents/task-tester.md and follow
 .claude/skills/odbc-test-author/SKILL.md exactly.
 Reference: <ODBC reference URL(s) for the function>. Fetch the page once and
@@ -34,7 +34,7 @@ No plan recap, logs, or diffs.
 
 ```text
 Target: <function> (Phase <n>).
-Read the phase entry in docs/developer/phases.md.
+Read the phase entry in docs/archive/phases.md.
 Read .claude/agents/task-coder.md and the spec at
 docs/test-specs/<phase>/<function>.md, including its Reference digest.
 Extract only this function's scenarios from
@@ -60,9 +60,9 @@ Slugs in order:
 `sdk-implemented`, `mock-implemented`, `sample-rust`, `gate-start`,
 `gate-done`; each marks completion, so the interval from the previous event is
 that sub-stage's duration. The coder lands the host, mock, tests, and the Rust
-sample in the function PR; the runner queues `sample-csharp-<fn>` and
-`sample-java-<fn>` follow-up tasks that depend on the function task, so the
-coder does not emit `sample-csharp` or `sample-java` in the function PR.
+sample in the function PR; the runner queues the C# and Java sample follow-ups
+(see `docs/developer/ai-assisted-development.md` §4), so the coder does not
+emit `sample-csharp` or `sample-java` in the function PR.
 Host-local functions skip the sample event; wide forms normally skip
 `mock-implemented` and the sample event. Write `gate-start` right before the D3
 gate and `gate-done` when it is green. Missing events are valid. Publish
@@ -78,7 +78,7 @@ and pass/fail; deferred items as {title, body, rationale}. No logs or diffs.
 
 ```text
 Review the diff for <function> (Phase <n>): <commit range>.
-Read the phase entry in docs/developer/phases.md.
+Read the phase entry in docs/archive/phases.md.
 Read .claude/agents/task-reviewer.md and fetch the ODBC reference page(s)
 yourself: <ODBC reference URL(s) for the function>.
 Verify: the fixture commit precedes the implementation commit; no baseline

@@ -1,35 +1,22 @@
 # Conformance matrix: the 96 exports
 
-Compiled from the per-area `.claude/rules/odbc-*.md` rules, the per-function
-specs in `docs/test-specs/`, the captured baselines in
-`test-data/expected/`, and the test inventory at the time of writing. It
-records what the host implements and the direct-FFI or harness test that
-asserts it; it is not a second copy of the reference.
+What the host implements and the test that asserts it, compiled from
+`.claude/rules/odbc-*.md`, `docs/test-specs/`, and `test-data/expected/`.
+Decision ids D1–D21 are in `docs/adr/0045-development-decisions.md`;
+conversion-matrix ids (D1–D15) are in
+`docs/developer/conversion-matrix.md`.
 
-Development decision ids D1–D21 are in
-`docs/adr/0045-development-decisions.md`; conversion-matrix decision ids
-(D1–D15) used below are in `docs/developer/conversion-matrix.md`.
-
-Legend:
-
-- **ABI** — the domain files under `sdk/abi-tests/tests/` load the built DLL through the shared `tests/common/mod.rs` loader.
-- **SDK** — `test-harness/tests/` against the mock sidecar.
-- **Replay** — `test-data/expected/function-baselines.json` scenarios.
-- **Query** — `test-data/expected/query-baselines.json` cases.
-- **Sample** — `samples/*` unit tests and the cross-implementation harness.
+Legend: **ABI** — `sdk/abi-tests/tests/` through the shared
+`tests/common/mod.rs` loader; **SDK** — `test-harness/tests/` against the mock
+sidecar; **Replay** — `test-data/expected/function-baselines.json` scenarios;
+**Query** — `test-data/expected/query-baselines.json` cases; **Sample** —
+`samples/*` unit tests and the cross-implementation harness.
 
 A row that names only Replay relies on captured scenarios rather than a
 dedicated argument test. A Replay wildcard can include a scenario recorded in
 `PENDING_REPLAY` (the harness list in
-`test-harness/src/function_baseline_replay/` is the source of truth; examples
-include `set_env_attr_invalid_attribute`, `connect_empty_connection_string`,
-`diag_rec_iteration`, `get_desc_field_character_truncation`,
-`get_desc_field_header_defaults`, `get_desc_field_header_with_rec_number`,
-`set_desc_field_ipd_name_character`, `set_desc_field_rows_processed_ptr_ird`,
-`set_desc_field_data_ptr_inconsistent_length`,
-`set_desc_field_ipd_data_ptr_inconsistent`,
-`copy_desc_apd_to_ipd_data_ptr_inconsistent`, and the captured `set_desc_rec_*`
-deviations); the row does not claim those as verified.
+`test-harness/src/function_baseline_replay/` is the source of truth); the row
+does not claim those as verified.
 
 All ten catalog functions share the phase-5 `SQL_ATTR_METADATA_ID` semantics
 (spec `docs/test-specs/phase-5/sql-attributes.md`): the sidecar resolves the
@@ -267,10 +254,9 @@ differ from a strict reading or are not exercised by a capture; each is in
   keyed `UID` declared, forwarded merged string without schema defaults,
   `editable_keys = [schema_user_key, "PWD"]`); other inference errors, a
   missing schema, or a schema without that user property remain non-prompt
-  `IM001`. The former open item
-  `CMP174-sql-driver-connect-pwd-without-uid-non-prompt` is resolved
-  in `docs/tracking/items/2026-12/CMP174-sql-driver-connect-pwd-without-uid-non-prompt.md` (ADR 0039).
-- The formerly deferred parameter conversions have landed: `SQL_C_DEFAULT`
+  `IM001`. See
+  `docs/tracking/items/2026-12/CMP174-sql-driver-connect-pwd-without-uid-non-prompt.md` (ADR 0039).
+- The parameter conversions are implemented: `SQL_C_DEFAULT`
   resolution (D8), character-to-binary (D9), `SQL_C_NUMERIC` input (D11),
   `SQL_C_GUID` input (D12), and interval C sources (D13). Only the
   policy-declined exact-numeric-to-single-field-interval pairs (D3) remain

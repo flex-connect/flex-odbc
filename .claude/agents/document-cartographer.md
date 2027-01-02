@@ -18,14 +18,16 @@ Scope (current-facing):
 - Root: `README.md`, `BUILD.md`, `DEVELOPMENT.md`, `CLAUDE.md`.
 - `docs/adr/0001..0011` — accepted decisions, status lines, and explicit
   "superseded" markers.
-- `docs/developer/phases.md` — phase history and delivery labels;
+- `docs/archive/phases.md` — phase history and delivery labels;
   `docs/adr/0045-development-decisions.md` — development decisions D1–D21.
 - `docs/tracking/items/` — current deferrals and their stated reasons.
 - `docs/developer/conformance-matrix.md` and `docs/developer/odbc-support.md` —
   export lists, wide counts, and supported/unsupported tables.
 - `docs/developer/grpc-deployment.md`, `docs/developer/sidecar-guide.md`,
   `docs/developer/ai-assisted-development.md`,
-  `docs/developer/queue-lanes.md`, `docs/developer/queue-progress.md`.
+  `docs/developer/queue-lanes.md`, `docs/developer/queue-triage.md`,
+  `docs/developer/queue-commands.md`, `docs/developer/queue-progress.md`,
+  `docs/developer/oauth.md`.
 - `.claude/rules/odbc-*.md`, `.claude/rules/wire-*.md`,
   `.claude/rules/config.md`, and `.claude/rules/test-harness.md`.
 

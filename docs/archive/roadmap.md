@@ -1,7 +1,7 @@
 > **Archived 2026-12-31.** This file is a historical snapshot and is no longer
 > updated; `docs/roadmap.md` redirects here. The development decisions D1–D21
 > are recorded in `docs/adr/0045-development-decisions.md`; phases are in
-> `docs/developer/phases.md`; agent briefs are in
+> `docs/archive/phases.md`; agent briefs are in
 > `docs/developer/agent-briefs.md`. The canonical tracking store is
 > `docs/tracking/items/`; see `docs/tracking/README.md`.
 

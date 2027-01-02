@@ -746,42 +746,5 @@ retry and no reconnect after any of these failures.
 
 ## Release
 
-The release workflow `.github/workflows/release.yml` publishes the Windows
-installer (MSI) and the developer bundle from a `v<version>` tag. The GitHub
-release carries four assets:
-
-- `flex-odbc-<version>-x64.msi`
-- `flex-odbc-<version>-x64.msi.sha256`
-- `flex-odbc-<version>-dev-x64.zip`
-- `flex-odbc-<version>-dev-x64.zip.sha256`
-
-Verify the downloaded assets against the `.sha256` files: each is one ASCII
-line `<lowercase sha256>  <filename>`; check with
-`Get-FileHash -Algorithm SHA256` or `certutil -hashfile`.
-
-The MSI installs the release driver (`flex_odbc.dll`, `flex_odbc_setup.dll`);
-the developer bundle ships `flex_odbc_debug.dll` for `--dll` + `--sidecar`
-runs, `flex_odbc_setup_debug.dll` with `config/setup-schema.json`,
-`flex_odbc_dm_proxy.dll`, and sample reference source (no release DLLs, no
-registration scripts, and no crates or workspace manifest); the release driver
-is for `--dm` runs (see
-[Operations and verification](#operations-and-verification)).
-
-Signing is optional and operator-owned: the workflow signs the MSI when
-`SIGNING_PFX_BASE64` (and optionally `SIGNING_PFX_PASSWORD`) is configured;
-unsigned builds are allowed; signing material is never committed; the
-developer bundle is not signed.
-
-Dry run: `workflow_dispatch` derives the version from `Cargo.toml`, builds and
-tests the artifacts, uploads the `flex-odbc-release` artifact, and skips
-release creation.
-
-Procedure summary: bump `Cargo.toml`, commit, tag `v<version>`, push the tag.
-See [BUILD.md](../../BUILD.md#release) for the full procedure.
-
-## Documentation follow-ups
-
-- `docs/architecture/code-map.md` and `docs/architecture/design-review.md` are
-  git-ignored generated snapshots. Refresh them with the `architecture-cartographer`
-  and `architecture-evaluator` agents after a structural change; this guide is
-  the tracked operator reference.
+The release workflow, assets, checksum verification, signing, dry run, and
+tagging procedure are in [BUILD.md](../../BUILD.md#release).

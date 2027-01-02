@@ -6,10 +6,11 @@ hook and queue-workflow changes). It is archived; new drafts no longer go here.
 Rule and agent changes are applied directly to `.claude/` by an interactive
 session, and workflow proposals are tracked in `docs/tracking/items/`.
 
-Status of the 79 archived files:
+Status of the 81 archived files:
 
 - 39 closed records (applied, resolved, or investigation records).
-- 8 non-open records (no `Status:` line or a non-open status).
+- 10 non-open records (no `Status:` line or a non-open status), including
+  `six-ledger-benchmark.md` and `model-preset-rollout.md`.
 - 5 applied-but-marked-open drafts, now marked `applied`:
   `browse-connect-wire-rule.md`, `column-detail-metadata-wire-rule.md`,
   `host-local-07002-rule.md`, `sql-attr-max-length-behavior-rule.md`,
