@@ -2,7 +2,7 @@
 id: WFL117-coder-tester-reviewer-mailbox
 kind: issue
 state: resolved
-status_text: resolved (2027-01-02, per-task mailbox folder, message format, runner claim/done lifecycle, briefs, docs, and selftests)
+status_text: resolved (2027-01-02, per-task mailbox folder, message format, runner claim/done lifecycle, briefs, docs, and selftests, PR #1236)
 title: coder, tester, and reviewer exchange messages through the architect's context; use a file-based per-task mailbox instead
 date: 2027-01-01
 track: workflow
@@ -56,6 +56,7 @@ updated: 2027-01-02
   re-review.
 - Non-goal: true peer-to-peer messaging (the Claude Code experimental agent
   teams mode), because it would bypass the architect checkpoint.
+- PR: #1236
 - Resolved (2027-01-02): defined the per-task mailbox
   `.local/queue/tasks/<id>/msgs/` and the structured message format (`from`,
   `to`, `type`: `spec-defect` | `revision` | `finding` | `fix`, `refs`
