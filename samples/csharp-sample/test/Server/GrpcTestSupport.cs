@@ -23,20 +23,6 @@ internal static class GrpcTestSupport
 {
     public const string Token = "test-token";
 
-    /// <summary>Attempts for a scenario whose first call can lose the idle race.</summary>
-    public const int FirstCallAttempts = 3;
-
-    /// <summary>
-    /// Whether a first call reached the server after its idle watcher closed
-    /// the session. The lazy channel's TLS setup can outlast the idle timeout
-    /// on a loaded runner, so the scenario retries on a fresh server.
-    /// </summary>
-    public static bool IsFirstCallIdleRace(RpcException error)
-    {
-        return error.StatusCode == StatusCode.FailedPrecondition
-            || error.StatusCode == StatusCode.Unavailable;
-    }
-
     public static GrpcServerConfig Config(
         TestPki pki,
         string? token,
