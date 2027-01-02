@@ -1,8 +1,8 @@
 # Queue lanes
 
-The task queue can run in two parallel lanes so a Phase 5 ODBC function and a
-Phase 6 setup or Driver Manager task make progress at the same time. A lane is
-a number on each task record; a lane runner claims only its own lane.
+The task queue can run in two parallel lanes so two independent tasks make
+progress at the same time. A lane is a number on each task record; a lane
+runner claims only its own lane.
 
 Decision ids D1–D21 are in `docs/adr/0045-development-decisions.md`.
 
@@ -60,15 +60,15 @@ an absent field means lane 1, so older queue files keep working. Assign lanes
 when planning by dependency and file overlap, not by phase: the two lanes run
 concurrently, so two unfinished tasks that may be in flight together must have
 disjoint `touches`, and overlapping tasks belong on the same lane, where they
-run in order. The phase split is only a tie-breaker when the file sets do not
-decide — implementation work (Phases 5, 7, and 8 code) on lane 1; Phase 6
-setup-dialog and Driver Manager work, plus Phase 8 documentation and test-spec
-tasks, on lane 2. A re-plan keeps the recorded lane of any task whose status is
-not `pending`, so a claimed task is never reassigned.
+run in order. When the file sets do not decide, put implementation work on
+lane 1 and documentation or test-spec tasks on lane 2. A re-plan keeps the
+recorded lane of any task whose status is not `pending`, so a claimed task is
+never reassigned.
 
 `depends_on` is evaluated against the whole queue, not the lane. A lane-2 task
 whose dependency is an unfinished lane-1 task stays unrunnable until that task
-is `done`.
+is `done`. The archived Phase 8 lane split is in
+[queue-lanes-phase8-policy.md](../archive/queue-lanes-phase8-policy.md).
 
 ## Hotfix and tooling tasks
 
@@ -105,47 +105,10 @@ they are conflict-free. The queue proposer emits `touches` for every task, and
 
 ## Idle watching
 
-A lane runner with no runnable task does not exit. It sleeps 10 seconds,
-re-reads the queue, and claims the next task that becomes runnable — a
-dependency reaching `done`, a `-SetLane` move into the lane, an `-Unblock`, or
-a task `scripts/queue-control.ps1` adds. It logs the lane's own counts (not the whole queue)
-whenever done, blocked, pending, or running changes, so the idle line stays
-short and a change is never missed. When the lane has nothing running, the line
-ends with `checking every 10 seconds`. `-Once` runs at most one task and exits;
-use `-StopAfterCurrent` or `-GracefullyStop`, the lane sentinel, or Ctrl+C to
-stop a lane without abandoning work (see
-[Graceful stop and draining](#graceful-stop-and-draining)).
-
-### Phase 8 auth policy
-
-The Phase 8 data-source authentication chain mixes documentation and code, so
-it is split across lanes by kind:
-
-- lane 2 — `8-auth-adr`, `8-auth-test-spec`, and `8-auth-docs-status` (the
-  ADR, the frozen specs, and the status/docs pass);
-- lane 1 — `8-auth-wire-static`, `8-oauth-engine`, `8-oauth-interactive`, and
-  `8-oauth-host` (proto, `sdk/`, mock sidecar, and sample changes).
-
-The code tasks share `proto/`, `sdk/`, the mock, and the samples, so they run
-sequentially on lane 1. `depends_on` spans the lanes (`8-auth-wire-static`
-depends on `8-auth-test-spec`), so the runner holds the code task until the
-lane-2 spec is `done`.
-
-### Phase 8 follow-up lane policy
-
-The follow-up chain after the Phase 8 implementation (device authorization
-grant, custom CA and proxy, cancel-during-connect) repeats the same split:
-
-- lane 2 — one docs/contract task per follow-up, which owns the ADR
-  amendment, the frozen spec under `docs/test-specs/phase-8/`, the phase
-  README index, this file, and the `docs/tracking/items/<YYYY-MM>/<id>.md` entry;
-- lane 1 — the matching implementation task, which owns `proto/`, `sdk/`, the
-  mock, and the samples and must not edit `docs/`;
-- the lane-1 task `depends_on` the lane-2 contract, so the contract is `done`
-  and frozen before code starts;
-- exactly one docs writer per contract: the lane-2 architect. A lane-1
-  implementation that finds a spec gap routes the question through the
-  architect; it never edits a spec, baseline, or deferred entry.
+A lane runner with no runnable task sleeps 10 seconds, re-reads the queue,
+and claims the next runnable task; `-Once` runs at most one task and exits.
+See [queue-progress.md](queue-progress.md#idle-watching) for the idle line
+and stop behavior.
 
 An out-of-range `queue` value is a queue error: the runner stops with a message
 naming the task, and `-Status` reports it instead of guessing a lane.
@@ -203,16 +166,8 @@ Each worktree has its own `target/`, so the queue does not follow the
 worktree. Lane N always runs in `.worktrees\lane<N>` under the primary
 checkout, created detached at `origin/main` when missing; the primary checkout
 is never used for lane work. Both lanes take the same absolute `-QueuePath`.
-Start each lane in its own standalone console window (see
-[Starting the lanes](#starting-the-lanes)); the commands are:
-
-```powershell
-# runs in .worktrees\lane1, creating it on first use
-.\scripts\queue-runner.ps1 -QueueNumber 1 -QueuePath 'C:\src\flex-odbc\.local\queue\tasks.json'
-
-# runs in .worktrees\lane2, creating it on first use
-.\scripts\queue-runner.ps1 -QueueNumber 2 -QueuePath 'C:\src\flex-odbc\.local\queue\tasks.json'
-```
+Start each lane in its own standalone console window; the commands are in
+[Starting the lanes](#starting-the-lanes).
 
 The lane worktree is seeded with the primary checkout's
 `.claude/settings.local.json`, because a linked worktree is its own Claude Code
@@ -316,550 +271,8 @@ on another branch logs that a restart is due instead.
 
 ## Commands
 
-Each script has one job: `scripts/queue-runner.ps1` runs lanes and reports,
-`scripts/queue-control.ps1` performs every operator queue mutation,
-`scripts/queue-proposer.ps1` proposes work without writing the live queue,
-and `scripts/queue-monitor.ps1` watches the lanes, repairs settled blocked
-tasks through `queue-repair`, and tops up a drained lane through that proposal
-path.
-
-### Runner
-
-`-QueueNumber 1|2` is required for a run, `-StopAfterCurrent`, and
-`-GracefullyStop`; `-Status` and `-Progress` work without it.
-`-Progress -QueueNumber N` filters the report to one lane. The stop sentinels
-write only that lane's sentinel; they do not start a run.
-
-`scripts/queue-runner.ps1` is the entry point: comment-based help, the
-`[CmdletBinding()]` param block, `#requires`, state setup, the dot-sources of
-`harness-invocation.ps1` and the nine function submodules under
-`scripts/queue-runner/`, `$script:RunnerScriptHash = Get-RunnerScriptHash`,
-`Invoke-QueueRunnerMain`, and the final
-`if ($MyInvocation.InvocationName -ne '.') { Invoke-QueueRunnerMain }` guard.
-The submodules hold only top-level function definitions and comments:
-`queue-store.ps1` (queue I/O, locking, task lookup, settings),
-`task-state.ps1` (task status, progress events, failure fingerprints),
-`claude-invoke.ps1` (the `claude -p` child and job object),
-`lane-loop.ps1` (lane worktree, claim/rebalance, reload and script hash),
-`delivery.ps1` (checks, PR, conflict repair, push, delivery),
-`triage.ps1` (blocked-task triage and repair routing),
-`briefs.ps1` (architect and triage briefs),
-`progress.ps1` (progress reports, summaries, status diagram), and
-`selftest.ps1` (the `-SelfTest*` cases, including `-SelfTestSplit`).
-`scripts/queue-control.ps1`, `scripts/queue-proposer.ps1`,
-`scripts/queue-monitor.ps1`, and `scripts/audit.ps1` dot-source
-`scripts/queue-runner.ps1` and still receive every function. Reload coverage
-matches `scripts/queue-runner.ps1`, `scripts/harness-invocation.ps1`, and any
-`scripts/queue-runner/*.ps1` submodule (`Test-RunnerScriptChanged`), and
-`$script:RunnerScriptHash` hashes the entry point, the shared harness helper,
-and every submodule. Lane runners are persistent shells, but they reload the
-runner in place after a task (or while idle) when that hash changes on a clean
-primary `main`; the operator only restarts a lane when the primary checkout is
-dirty or on another branch, or to change the window's OS environment.
-
-```powershell
-# Run one lane (all runnable tasks) or a single task.
-.\scripts\queue-runner.ps1 -QueueNumber 1
-.\scripts\queue-runner.ps1 -QueueNumber 2 -Once
-
-# Ask a running lane to drain after the task that is currently in flight.
-.\scripts\queue-runner.ps1 -QueueNumber 1 -StopAfterCurrent
-.\scripts\queue-runner.ps1 -QueueNumber 2 -GracefullyStop
-
-# Run without triage; triage is on by default.
-.\scripts\queue-runner.ps1 -QueueNumber 1 -NoTriageOnBlock
-
-# Show unfinished tasks with their lane; -All includes finished tasks.
-.\scripts\queue-runner.ps1 -Status
-.\scripts\queue-runner.ps1 -Status -All
-.\scripts\queue-runner.ps1 -Status -QueueNumber 2
-
-# A blocked task is displayed as `blocked (triaging)` in yellow while
-# triage/recovery is still in progress, and `blocked (operator)` in red after
-# an escalation, skip, defer, or operator block. The persisted `status` in
-# tasks.json remains `blocked`.
-
-# Draw the lane dependency flow after the task list.
-.\scripts\queue-runner.ps1 -Status -Diagram
-.\scripts\queue-runner.ps1 -Status -Diagram -All
-
-# Deterministic recovery self-tests (no queue file, network, gh, or claude).
-.\scripts\queue-runner.ps1 -SelfTestCheckWait
-.\scripts\queue-runner.ps1 -SelfTestRebalance
-.\scripts\queue-runner.ps1 -SelfTestLaneWorktree
-.\scripts\queue-runner.ps1 -SelfTestRepair
-.\scripts\queue-runner.ps1 -SelfTestTooling
-.\scripts\queue-runner.ps1 -SelfTestGracefulStop
-.\scripts\queue-runner.ps1 -SelfTestTriage
-.\scripts\queue-runner.ps1 -SelfTestProcessReap
-.\scripts\queue-runner.ps1 -SelfTestFixtureFreeze
-.\scripts\queue-runner.ps1 -SelfTestSplit
-```
-
-### Queue control
-
-`scripts/queue-control.ps1` is the only operator mutation surface. Every
-command takes the shared queue lock, re-reads the queue, and saves through the
-same temp-file-plus-move path as the runner. `-QueueNumber` is required only
-for `-SetLane`.
-
-```powershell
-# Retry a blocked task; a done or claimed task is refused.
-.\scripts\queue-control.ps1 -Unblock 5-sqlgetcursornamew
-
-# Block a pending or blocked task with an operator reason; triage skips it.
-.\scripts\queue-control.ps1 -Block 5-sqlgetcursornamew -Reason 'waiting on a decision'
-# blocked 5-sqlgetcursornamew: waiting on a decision
-
-# Mark a pending or blocked task merged without a delivery.
-.\scripts\queue-control.ps1 -Done 5-sqlgetcursornamew
-# done 5-sqlgetcursornamew
-
-# Drop a task record under the queue lock. A claimed task is refused.
-.\scripts\queue-control.ps1 -Remove 5-sqlgetcursornamew
-# removed 5-sqlgetcursornamew (was pending/new)
-
-# Move one task to the other lane; prints the old and new value.
-.\scripts\queue-control.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
-# 5-sqlgetcursornamew: queue 1 (absent) -> 2
-
-# Add one task record; creates the default queue skeleton when none exists.
-.\scripts\queue-control.ps1 -AddTask .\.local\queue\new-task.json
-
-# Locked checkpoint used by the architect; prints a one-line summary.
-.\scripts\queue-control.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned task-coder at stage fixture_committed'
-# 5-sqlgetcursornamew - claimed - stage fixture_committed - claimed_at 2026-12-06T...
-
-# Apply an ordered proposal; -AddsOnly refuses anything but add operations.
-.\scripts\queue-control.ps1 -ApplyProposal .\.local\queue\proposals\20261212-101500.json
-.\scripts\queue-control.ps1 -ApplyProposal .\.local\queue\proposals\20261212-101500.json -AddsOnly
-
-# Deterministic self-tests (no live queue, network, gh, or claude).
-.\scripts\queue-control.ps1 -SelfTest
-```
-
-`-Checkpoint <id> -Event <slug> -Detail <text>` takes the queue lock and
-appends a progress event. Three events also capture git state from `-RepoRoot`
-(default: the worktree containing the script): `fixture-committed` /
-`fixture_committed` and `review-fix-done` record `commit` (HEAD), and
-`reviewer-start` records `tip` (HEAD) and `status` (`git status --porcelain`,
-normalized to `\n` line endings). Run the checkpoint from the task worktree so
-the captured HEAD is the task branch tip, not the primary checkout's HEAD. The
-runner's fixture-freeze and reviewer-tree guards read these fields.
-
-`-Remove <id>` takes the queue lock, refuses a `claimed` task with an error
-and writes nothing, otherwise drops the record and saves through the same
-temp-file-plus-move path as every other write. It is the locked alternative to
-hand-editing `tasks.json`; it does not check dependents, so re-plan or re-add a
-needed task rather than removing one an open task waits on.
-
-`-Block <id> -Reason <text>` and `-Done <id>` are the other locked
-alternatives to hand-editing `tasks.json`. `-Block` is valid for a `pending` or
-`blocked` task (re-blocking updates the reason) and refuses an empty `-Reason`,
-a `done` task, and a `claimed` task before writing anything; it sets the status
-to `blocked`, records `last_error` as `operator block: <reason>`, clears the
-claim, and appends a `blocked` progress event without changing `stage` or
-`attempts`. `-Done` is valid for a `pending` or `blocked` task, including one
-an operator blocked, and refuses a `done` or `claimed` task before writing; it
-sets the status to `done`, the stage to `merged`, clears `last_error` and the
-claim, sets `finished_at`, and appends a `done` progress event.
-
-`-Status -Diagram` draws lane 1 and lane 2 as side-by-side columns on one
-shared row grid. Each lane keeps its dependency order and places its tasks on
-the grid: a lane's first task at row 0, each next task one row below the
-previous one, or three rows below when it transitively depends on it. Placement
-is monotonic: a cross-lane dependent that would otherwise sit above its
-provider is pushed down to the provider's row when that row is free in its own
-lane, otherwise to the nearest free row below; one already below stays below. So
-no dependent ever sits above a dependency and a multi-row edge keeps a free row
-between its endpoints. Every task carries a
-`[done]`/`[claimed]`/`[pending]`/`[blocked]` badge with the stage and attempt
-count. A same-lane `|`/`v` connector appears
-only between consecutive entries where the later task transitively depends on
-the earlier one; independent tasks are listed with no connector, so adjacency
-alone never implies a dependency. A cross-lane dependency is drawn in the
-gutter between the columns: a `+` branch on the provider row, `|` risers
-through the rows between, and a `+` corner with a `>`/`<` arrowhead beside the
-dependent; when both endpoints share one row it is a single bare `-` run with
-no riser. Only non-redundant cross-lane edges are drawn: when a dependent lists
-both a provider and another dependency that already waits on that provider, the
-implied edge is dropped and only the nearest provider on the path is linked.
-The drawing uses only ASCII `|`, `+`, `-`, `<`, and `>`. The
-`CROSS-LANE` text section survives only for an edge whose other endpoint is not
-rendered, for example a dependency that `-QueueNumber` left out of the chains.
-By default the diagram shows unfinished tasks plus the unfinished dependencies
-they transitively wait on; a finished dependency is satisfied and hidden.
-`-All` includes finished tasks and their edges, and `-QueueNumber N` keeps
-the single-column lane N chain.
-
-### Queue proposer
-
-`scripts/queue-proposer.ps1` is proposal-only. It reads the live queue without
-taking the lock, runs one `claude -p` process that follows the queue proposer
-agent brief, validates the proposal the agent prints as its final answer (inside
-one ```json fenced block), and writes the proposal file itself under
-`proposals/`; it prints the proposal path. The brief is
-`.claude/agents/queue-proposer.md`; the script throws before starting `claude -p`
-when it is missing. It may write `proposals/` but never writes `tasks.json`;
-apply the proposal with `scripts/queue-control.ps1 -ApplyProposal`. When the
-agent prints no fenced JSON, the run fails with an error naming the log.
-
-```powershell
-# Propose the next unlanded work; the wrapper writes one proposal file.
-.\scripts\queue-proposer.ps1
-
-# Apply it under one queue lock.
-.\scripts\queue-control.ps1 -ApplyProposal (Get-ChildItem .\.local\queue\proposals\*.json |
-    Sort-Object Name | Select-Object -Last 1).FullName
-
-# Adds-only mode: propose add operations only for an idle lane.
-.\scripts\queue-proposer.ps1 -AddsOnly
-.\scripts\queue-control.ps1 -ApplyProposal <proposal> -AddsOnly
-
-# Feeder mode: propose at most two adds for lane 2, then apply them.
-.\scripts\queue-proposer.ps1 -Lane 2 -Count 2
-.\scripts\queue-control.ps1 -ApplyProposal <proposal> -AddsOnly
-
-# Deterministic self-tests (no claude, no live queue).
-.\scripts\queue-proposer.ps1 -SelfTest
-```
-
-`-Lane 1|2` with `-Count <n>` is feeder mode: it implies `-AddsOnly`, tells the
-agent to top up only that lane with at most `-Count` add operations (default
-`2`), and refuses a proposal that names another lane or carries an update or a
-remove. The queue monitor's refill pass runs it this way.
-
-`-StrategyText <text>` adds an operator refill strategy to the prompt: the
-wrapper trims it, caps it at 4000 characters (marking a truncated strategy),
-and inserts an `Operator refill strategy` section after the feeder line. No
-strategy file is read. The strategy is advisory — the lane, count, schema, and
-safety rules still bind, and a blank strategy adds no section. The wrapper logs
-`strategy <hash>` (the first 8 hex characters of the SHA-256 of the full
-trimmed text) in its `proposal written` line, or `strategy none` when
-`-StrategyText` was given but was blank.
-
-### Backlog audit (grooming)
-
-`scripts/backlog-audit.ps1` is the on-demand backlog audit. It runs the
-deterministic scan (`tools/backlog-dashboard/backlog_scan.py`, writing
-`.local/queue/backlog-scan.json`), then one `claude -p` process that invokes
-the `backlog-audit` skill: the `backlog-cartographer` maps every non-terminal
-tracking item and mechanical finding against the code, the
-`backlog-evaluator` verifies each against the current code, design, and git
-history, and the architect writes a verdict — Priority
-(`high`/`medium`/`low`), Effort (`S`/`M`/`L`), a one-line rationale, evidence,
-and an action or trigger — onto every non-terminal item in
-`docs/tracking/items/` and adds grooming findings (`G<n>`) as items. The write
-surface is `docs/tracking/items/*/*.md` and `docs/tracking/items.csv`; the
-queue is add-only through `scripts/queue-control.ps1 -AddTask`. The wrapper
-snapshots the write surface, runs `scripts/check-tracking.ps1 -RequireAllOpen`,
-restores the snapshot on a lost prior id or broken invariant, commits only the
-allowlisted paths on the audit branch, and never pushes. When the current
-checkout is the primary checkout or on `main`, it runs in
-`.worktrees/backlog-audit-run` on branch `feat/backlog-audit-run`. The backlog
-dashboard's **Groom** button runs the scan, then this script, and shows the
-status and log.
-
-`docs/tracking/items/<YYYY-MM>/<id>.md` is the canonical store; `docs/tracking/README.md`
-is the model. `docs/tracking/items.csv` is the generated view: edit the item,
-then run `.\scripts\update-tracking.ps1`. The old deferred views are archived
-under `docs/archive/deferred/`.
-`scripts/check-tracking.ps1` enforces the store and view invariants in the
-gate and CI: prior ids preserved (`-BaselineRef`), valid verdicts and
-Priority/Effort on every non-terminal item, generated views current, and the
-queue links (`- Task:` names a live task, a task id equal to the item id is
-linked implicitly, `- PR:` is not merged, a done task's `closes` array does not
-list a non-terminal item of any kind). `-SkipQueue` runs only the
-docs checks (CI has no local queue); `-RequireAllOpen` is wrapper-only.
-The handoff gate passes `-TaskId` for the current queue task, so live-queue
-and merged-PR checks cover only the items that task owns or changed. Unrelated
-rows closed by another lane or PR do not fail that task's gate. CI on `main`
-keeps the full docs check.
-
-```powershell
-.\scripts\backlog-audit.ps1
-.\scripts\backlog-audit.ps1 -WhatIf
-.\scripts\audit.ps1 -Kind backlog
-.\scripts\update-tracking.ps1
-.\scripts\check-tracking.ps1
-.\scripts\check-tracking.ps1 -SkipQueue
-.\scripts\check-tracking.ps1 -SelfTest
-```
-
-### Queue monitor
-
-`scripts/queue-monitor.ps1` watches the managed lanes (both by default) and
-does two things per pass:
-
-- **Repair.** A task is a repair candidate when its status is `blocked` and the
-  runner's triage has already settled it (`Test-TaskNeedsTriage` is false): an
-  operator block, a triage `escalate`/`skip`/`defer`, an exhausted retry
-  budget, or a settled `triage-invalid`. A task the runner is still triaging is
-  never touched.
-- **Mechanical pre-repair.** Before the queue-repair decision, the monitor
-  looks backward for the candidate's last guard-block event.
-  - A `fixture-freeze-blocked` block is replay-induced when the guard event's
-    `detail` matches `fixture freeze: fixture commit <sha> is not an ancestor of
-    <tip>`. A settled block's `last_error` is the triage escalate message, so
-    the monitor reads the raw guard message from the progress event detail, not
-    `last_error`. The
-    monitor maps every recorded fixture commit, reviewer-start tip, triage-fix,
-    and review-fix-done SHA through `Get-TaskReplayCommitMap` /
-    `Get-ReplayedCommit`: each must be an ancestor of the branch tip or have a
-    unique same-subject commit in `origin/main..<tip>`. When the map is
-    complete it runs `scripts/check-fixture-freeze.ps1 -FixtureCommit <mapped
-    fixture> -Head <tip> -RepoRoot <repo>`; only when that exits 0 does it call
-    `scripts/queue-control.ps1 -MarkReady <id> -Detail 'monitor: re-recorded
-    replayed SHAs after replay onto origin/main'`, which re-records the SHAs on
-    the task record and appends `operator-fixed` at the tip.
-  - A `reviewer-tree-violation` block whose guard event `detail` starts
-    `reviewer tree changed during review:` takes the mechanical path when the
-    branch tip is clean (no uncommitted changes in the worktree that checks it
-    out) and the recorded reviewer-start tip is an ancestor of the branch tip.
-    It then calls `scripts/queue-control.ps1 -MarkReady <id> -Detail 'monitor:
-    accepted clean branch after reviewer-tree violation'` with the current tip.
-  - An incomplete or ambiguous SHA map, a failed freeze check, a dirty branch
-    tip, or a non-ancestor recorded reviewer-start tip makes no queue mutation
-    and falls through to the queue-repair path below. A mechanical success does
-    not spend the repair cooldown or budget.
-- **Queue-repair.** For the first eligible candidate in each lane, the monitor
-  creates a scratch worktree `.worktrees/queue-repair-<id>` from the task
-  branch, runs `claude -p --agent queue-repair` there, and parses its strict
-  JSON verdict. On `fixed` it verifies the commit is a new commit on top of the
-  task branch tip, touches no forbidden path (`.claude/`,
-  `test-data/expected/`, `docs/test-specs/`, `proto/`, `.github/workflows/`),
-  and leaves the worktree clean, then fast-forwards the task branch (or moves
-  the ref when the branch is not checked out) and calls
-  `scripts/queue-control.ps1 -Unblock <id>`. When the worktree is dirty after
-  the commit (any tracked modification or untracked non-ignored file from
-  `git status --porcelain`), the monitor refuses with
-  `repair left uncommitted changes at <worktree path> (commit <short>;
-  kept worktree and branch <temp branch>): <dirty paths>`, names every dirty
-  path joined with `, ` and the first eight characters of the repair commit
-  SHA, writes the refusal to `logs/queue-repair.log` and the pass line, and
-  keeps the repair worktree and its temp branch for inspection (the task
-  branch name when the repair ran directly on it). The monitor does not move
-  the task branch: on the temp-branch path the task branch tip is unchanged,
-  while on the `OnTaskBranch` path (no temp branch; the worktree was created
-  directly on the task branch) the kept worktree holds the repair commit on
-  the task branch. The queue is untouched, `-Unblock` is not called, and the
-  repair attempt still counts against the budget. On `escalate`, `skip`, an
-  invalid verdict, a timeout, or a failed verification the task stays blocked,
-  the worktree and temp branch are removed, and the monitor backs off.
-- **Refill.** Unless `-NoRefill` is passed, the pass tops up a lane whose
-  runnable pending depth has drained. A lane's depth is the number of its
-  `pending` tasks that `Test-TaskRunnable` accepts, so claimed, blocked, done,
-  and dependency-blocked records do not count. When a lane's depth is at or
-  below `-Threshold` (default `2`), the monitor runs
-  `scripts/queue-proposer.ps1 -Lane <n> -Count <count>` and applies the result
-  with `scripts/queue-control.ps1 -ApplyProposal <proposal> -AddsOnly` under
-  the queue lock. It detects and applies; it never plans. The cooldown and
-  zero-gain backoff state lives in the monitor process, so a watch-mode monitor
-  does not rerun the proposer every pass.
-- **Refill strategy.** An operator can steer what the refill adds with
-  `-RefillStrategy <text>`, a prompt string passed to the proposer. The monitor
-  resolves it once at startup and passes it to `queue-proposer.ps1` as
-  `-StrategyText` on every top-up. The strategy is advisory text in the
-  proposer prompt; the lane, count, adds-only, schema, and safety rules still
-  bind, and a blank strategy changes nothing. When a top-up is attempted (or a
-  dry run would attempt one), the pass line names the strategy hash
-  (`strategy <hash>`, the first 8 hex characters of the SHA-256 of the full
-  trimmed text) so the log shows which strategy was applied; a lane above the
-  threshold does not name it.
-
-```powershell
-# One pass over both lanes.
-.\scripts\queue-monitor.ps1 -Once
-
-# Watch one lane and log the decisions, writing nothing.
-.\scripts\queue-monitor.ps1 -Lane 2 -Once -DryRun
-
-# Defaults: 600-second pass, repair cooldown 30 minutes, 2 repair attempts per
-# block fingerprint, 60-minute repair timeout, refill threshold 2, count 2.
-.\scripts\queue-monitor.ps1
-
-# Repair only, or refill only.
-.\scripts\queue-monitor.ps1 -Once -NoRefill
-.\scripts\queue-monitor.ps1 -Once -NoRepair
-
-# Deterministic self-tests against fixture queues in a temp directory.
-.\scripts\queue-monitor.ps1 -SelfTest
-```
-
-- `-Lane 1|2` restricts a pass to one lane; the default checks both.
-- `-RepairCooldownMinutes <n>` (default `30`) is the minimum wait between repair
-  attempts for the same task and block fingerprint. `-RepairMaxAttempts <n>`
-  (default `2`) bounds attempts per fingerprint in one monitor process; a
-  changed fingerprint (status, `last_error`, or progress count) resets the
-  count. `-RepairTimeoutMinutes <n>` (default `60`) bounds one repair child.
-- `-NoRepair` skips the repair half; `-NoRefill` skips the refill half.
-- `-Threshold <n>` (default `2`) is the refill depth at or below which a lane
-  is topped up. `-Count <n>` (default `2`) bounds the adds requested per
-  top-up, so a drained lane is topped up rather than re-planned.
-- `-CooldownMinutes <n>` (default `15`) is the base refill cooldown. After a
-  top-up the monitor re-reads the lane's depth: a runnable gain resets the wait
-  to the base, while a top-up that adds no runnable work (its adds are all
-  dependency-blocked) doubles it for each consecutive zero-gain top-up
-  (`15 -> 30 -> 60 -> 120 -> 240`), so a lane that cannot climb out of the
-  threshold stops rerunning the proposer every base cooldown. The cooldown
-  starts when a top-up is attempted, including a failed one, so a persistent
-  failure is not retried every pass; a depth change since the last attempt also
-  resets the wait to the base, and the other lane is unaffected.
-  `-MaxCooldownMinutes <n>` (default `240`) caps the doubled zero-gain
-  cooldown; a cap below the base never shrinks the wait.
-- `-IntervalSeconds <n>` (default `600`) is the delay between passes in watch
-  mode; `-Once` runs exactly one pass and exits.
-- `-DryRun` logs each lane's repair decision and the refill decision without
-  creating a worktree, spawning `claude -p`, or writing the queue.
-- Each pass appends one timestamped line to `logs/queue-monitor.log` beside the
-  queue and prints it. The line names every managed lane's repair decision and
-  refill depth and action; a top-up that adds no runnable work is logged as
-  `no runnable gain` with the depth after the apply and the resulting backoff,
-  and a pass with nothing to do still logs its depths. A mechanical pre-repair
-  success appears in the lane's repair slot as `mechanical: marked ready <id>`
-  (the output of `queue-control.ps1 -MarkReady`), a candidate skipped because
-  another live monitor holds its repair lock appears as `skipped <id> (repair
-  lock held by pid <pid>)`, and a dirty refusal appears as the full refusal
-  text above (worktree path, short commit, kept branch, and dirty paths).
-  The printed line is the one appended to the log. Repair child output and
-  dirty refusals go to `logs/queue-repair.log`.
-- The stop sentinel lives beside the queue. `monitor.stop` stops every monitor
-  instance, and `monitor<N>.stop` stops only the one watching lane `<N>`. The
-  monitor checks the sentinel before each pass, logs `stop sentinel detected;
-  exiting`, removes it, and exits; a pass already in progress finishes first,
-  so a stop request never interrupts an in-flight repair, proposer, or apply.
-- The monitor never writes `tasks.json` itself: every mutation goes through
-  `scripts/queue-control.ps1` under its lock. It reads the queue without the
-  lock and re-reads it before unblocking to confirm the task is still blocked
-  with the same fingerprint.
-- Repair is serialized per task across processes by a lock file beside the
-  queue: `<QueuePath>.repair-<safe-id>.lock`, holding JSON
-  `{ pid, token, started_at }`. The monitor acquires it before the mechanical
-  pre-repair path and before the queue-repair decision/attempt, re-reads the
-  queue to confirm the candidate is still blocked, settled, and has the same
-  fingerprint, and holds it across worktree creation, the `queue-repair` agent
-  run, the task branch update, and the `queue-control.ps1 -MarkReady` or
-  `-Unblock` call. It is released in `finally` on success, failure, skip, and
-  dry-run paths, so no lock file remains. A second monitor that cannot acquire
-  a lock whose owner pid is alive skips the candidate and logs
-  `lane <n>: repair skipped <id> (repair lock held by pid <pid>)` without
-  attempting a repair or changing the owner's lock file. A lock whose owner pid
-  is dead, or whose `started_at` is older than the repair timeout plus five
-  minutes (a reused pid), is stale: reclaiming takes the lock exclusively,
-  verifies the stale pid/started_at under that handle, deletes only the verified
-  lock, and retries acquisition, so two monitors cannot reclaim each other's
-  fresh lock. An unreadable or empty lock is treated as held until it ages past
-  that threshold. The repair cooldown and budget and the mechanical pre-repair
-  path are unchanged.
-- The repair child runs with the same disallowed tools as the runner's triage
-  child: it cannot push, mutate a PR, rewrite a branch, change worktrees, or
-  call `queue-control`/`queue-runner`. The monitor copies
-  `.claude/agents/queue-repair.md` into the scratch worktree for the child only
-  when the worktree does not already have it, and removes only its own copy
-  afterwards; a brief tracked by the task branch is never overwritten or
-  deleted.
-- Refill never updates, removes, or re-lanes an existing record. `-AddsOnly`
-  refuses every operation that is not an add; a proposal carrying any other
-  operation is refused whole and the queue is unchanged. It never plans and
-  never edits a spec, baseline, shadow file, or `.claude/`. The proposer
-  wrapper writes the proposal from the JSON the agent prints; the monitor only
-  decides when to ask and then applies it. A failed proposer or apply is logged
-  in that pass's line, recorded against that lane's cooldown, and retried on a
-  later pass only after the cooldown. The proposer path uses the proposer brief
-  `.claude/agents/queue-proposer.md` (the rename in
-  `docs/archive/agent-changes/queue-proposer-agent.md` is applied) and fails before
-  starting `claude -p` when the brief is missing.
-
-### Proposals
-
-The agent prints the proposal JSON as its final answer (one ```json fenced
-block) and the wrapper writes it to one JSON file under
-`.local/queue/proposals/`:
-
-```json
-{"version":1,"created_at":"2026-12-12T10:15:00Z","mode":"full",
- "operations":[
-   {"op":"add","task":{}},
-   {"op":"update","id":"5-sqlgetcursornamew","fields":{"queue":2}},
-   {"op":"remove","id":"7-stale-task"}
- ]}
-```
-
-`add` carries one pending task record whose `id` is the tracking item id,
-`update` carries an id and planning fields, and `remove` carries an id. Full
-reconciliation and a lane top-up share
-the same shape: `mode` is `full` for add, update, and remove, or `adds` for the
-monitor's add-only refill. `-AddsOnly` on `-ApplyProposal` refuses every
-non-`add` operation.
-
-`-ApplyProposal` validates the whole proposal before writing anything. `add`
-skips an id that is already live or repeated earlier in the proposal;
-`update` and `remove` refuse an unknown id; `remove` refuses a claimed task.
-`update` accepts only `title`, `goal`, `phase`, `reference_url`, `spec`,
-`branch`, `depends_on`, `queue`, `touches`, `closes`, and `notes`; it always preserves
-`status`, `stage`, `pr`, `attempts`, the claimed fields, `progress`, and
-`finished_at`, and it keeps `branch` and `queue` when the live task is not
-`pending`. The proposal is applied in order under one queue lock and saved
-once.
-
-The proposer never touches the live queue, so it can run while lanes are
-active. Apply the proposal with queue-control, which takes the lock.
-
-### Grouped tasks and `closes`
-
-A queue task's id is its tracking item id; do not invent a synthetic task id.
-When grooming, group related tracking items into one parent item and submit
-only the parent task. The parent carries an optional `closes` array of tracking
-item ids of any kind (for example `["ARC034-proto-types-public-fields", "FFI012-param-nul-scan-buffer-length"]`). The parent item and its
-`closes` children stay open in the tracking store until the task completes. The
-architect brief includes the full text of every listed
-`docs/tracking/items/<YYYY-MM>/<id>.md` item and requires the architect to hand
-each sub-item to `task-tester`, `task-coder`, and `task-reviewer`; the tester
-writes a spec/test case per sub-item and the reviewer verifies every sub-item
-against the diff, tests, and closure.
-
-Closing the parent closes every sub-item: the PR sets each item's `state` to
-`resolved` or `wontfix`, updates `status_text`, adds a `- Resolved` bullet, and
-regenerates the views with `.\scripts\update-tracking.ps1`. The parent item
-(the task id) is closed the same way. The runner records the `- PR:` link in
-the closed items after it opens the PR. `scripts/check-tracking.ps1` makes a done
-task whose `closes` entry is still non-terminal an error, and a `closes` entry
-that is not a tracking item id an error. If a sub-item is explicitly excluded
-during implementation, remove it from the parent before `reviewed` with
-`.\scripts\queue-control.ps1 -ExcludeSubItem <task-id> -DefId <item-id> [-Detail '<reason>']`
-(the parameter also accepts `-ItemId`); that records a `sub-item-excluded`
-progress event and leaves the item open for a later task.
-
-The backlog dashboard hides `closes` children under the parent row by default,
-lists them under the parent's **Covered items** detail, and uses the highest
-priority among the parent and its children. **Show covered items** lists them
-as rows.
-
-### Script self-tests
-
-The CI jobs `queue_runner_selftest` (name `Queue runner self-tests`) and
-`scripts_selftest` (name `Script self-tests`, kept as a required check) run
-in parallel on `windows-latest` with PowerShell 7 when the `changes` job
-reports `scripts=true`: a pull request or push that touches `scripts/*`, and
-the weekly schedule. `queue_runner_selftest` discovers
-every `-SelfTest*` switch declared in `scripts/queue-runner.ps1`'s param block
-(including `-SelfTestSplit`) and requires `-SelfTestFixtureFreeze` among them,
-then runs every switch. `scripts_selftest` runs
-`scripts/test.ps1 -SelfTestJobTimeout`, `scripts/queue-proposer.ps1 -SelfTest`,
-`scripts/queue-control.ps1 -SelfTest`, `scripts/check-fixture-freeze.ps1
--SelfTest`, `scripts/pr-state.ps1 -SelfTest`,
-`scripts/build-dev-bundle.ps1 -SelfTest`, and
-`scripts/test-dev-bundle.ps1 -SelfTest`. It installs PSScriptAnalyzer
-when absent and runs `Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity
-Error,Warning -Settings scripts/PSScriptAnalyzerSettings.psd1`; the settings
-file sets `Severity = @('Error','Warning')` and lists each excluded rule with
-a reason comment. The job must return no analyzer findings.
-
-`scripts_selftest` is a required check on `main`, added to branch protection
-after its first green run. The local gate runs the same queue-runner and
-script self-tests; run
-the commands in `docs/developer/ai-assisted-development.md` §10.2 or the job's list
-directly.
+Command reference, flags, self-tests, proposals, grouped tasks, and script
+self-tests are in [queue-commands.md](./queue-commands.md).
 
 ## CI check wait
 
@@ -884,124 +297,15 @@ the hard cap, the task records `checks-failed` naming the pending checks and
 the attempts policy chooses pending or blocked. This is what prevents a
 green-in-progress build from losing an attempt.
 
-While both waits run, the runner also polls PR mergeability with
-`gh pr view --json mergeable,mergeStateStatus`. GitHub reports
-`mergeable: UNKNOWN` while it recomputes after a push, so the runner polls that
-state for a bounded window (a fixed script constant, 60 seconds at 10-second
-intervals, not a queue setting) and never treats it as a conflict. Only
-`mergeable: CONFLICTING` (or `mergeStateStatus: DIRTY` with a known mergeable
-state) can stop the wait instead of spending `check_wait_minutes` on checks
-GitHub will not start, and even then only after a refreshed local
-`git merge-tree` reports at least one conflicting path. A report with no local
-paths is not a conflict and keeps waiting, so it never consumes
-`conflict_repair_attempts`. A conflict seen between that check and the repair
-records a `pr-conflict-unverified` event, waits one poll interval, and
-re-samples without spending an attempt; the repair cycle reports an
-unverified conflict as its own sentinel so the wait keeps polling rather than
-failing. A verified conflict records a `pr-conflict` event naming the paths and
-repairs the branch. When `origin/main`
-advanced since the last successful repair's verified base tip, the conflict is
-a race: the runner re-runs the replay without consuming a `conflict_repair_attempts`
-attempt, up to the fixed race-retry bound of two, and records a distinct
-race-retry progress and log detail (not `repair i/limit`). A mergeability
-sample that stays UNKNOWN can add up to the fixed poll window of latency; the
-configured `check_wait_minutes` budgets are unchanged. This check wait is the
-backstop for a conflict that appears after the early PR probe or after review;
-the early conflict probe below uses the same repair cycle and progress events.
+### Conflict repair
 
-Conflicting paths are computed locally with
-`git merge-tree --write-tree --name-only --no-messages origin/main
-origin/<branch>` after a `git fetch`, falling back to the local `<branch>` when
-the remote ref does not exist; it writes tree objects but changes no worktree.
-The output is read with `core.quotepath=false` and decoded as UTF-8 so a
-non-ASCII conflicting path is not quoted, and merge-tree's non-zero conflict
-exit still yields its stdout. `--no-messages` keeps `Auto-merging` and
-`CONFLICT` diagnostics out of the path list. Repair is bounded by the queue
-setting `conflict_repair_attempts`
-(integer, `3` when absent, `0` disables), counted per delivery attempt. A
-conflict that is a race — `origin/main` advanced during the check wait since the
-last successful repair, or during a replay before the push — is re-run within
-the same repair cycle without spending a normal attempt, bounded by the fixed
-race-retry bound of two. A failed or exhausted repair blocks the task
-immediately instead of retrying; the blocked-task recovery pass then decides
-what to do. Each repair attempt works like this:
+A verified conflict during the check wait is repaired by a bounded cycle
+(`conflict_repair_attempts`, default 3, 0 disables; a race retry is bounded
+at two and spends no attempt). A failed or exhausted repair blocks the task.
+The detection, repair steps, and divergence handling are in
+[queue-triage.md](./queue-triage.md#conflict-repair).
 
-- before spawning the architect, the runner records the reviewed commit subjects
-  and the current remote tip of the branch (`git rev-parse origin/<branch>`,
-  after a fetch);
-- the runner first tries `git merge origin/main` on the lane branch. A clean
-  merge keeps every existing SHA, including the recorded fixture commit, as an
-  ancestor. The runner pushes that merge when the reviewed subjects survive;
-- when the merge conflicts, the runner leaves the merge in progress
-  (`MERGE_HEAD` present) and starts `task-architect` in
-  delivery-conflict-repair mode with the task record, the conflicting paths,
-  and the rule that `git rebase`, `git merge`, `git cherry-pick`, `git reset`,
-  `git update-ref`, `git checkout -B`, `git branch -f`, `git switch -c`,
-  `git checkout -b`, and `git push` are denied;
-- the architect spawns `task-coder` in its delivery-conflict-repair mode and
-  passes the same steps. The coder runs `git fetch origin`, checks out the
-  task branch, resolves each conflict in the in-progress merge keeping the
-  reviewed slice content plus main's changes, runs `git add` on the resolved
-  files, commits the merge, verifies with `cargo fmt --all -- --check` and a
-  targeted `cargo check` for the touched crates, and reports the new branch
-  tip. Neither agent runs `git merge` or pushes: the runner started the merge
-  and owns the push;
-- the architect (or the coder it spawned) never edits `test-data` baselines or
-  changes specs or expectations
-  so a check can pass, and never resolves a conflict by dropping reviewed
-  code. A substantive conflict (spec, baseline, or protocol change) is reported
-  instead of resolved;
-- the runner verifies the replay before it pushes: the range
-  `git rev-list --cherry-pick --right-only --no-merges origin/main...<branch>`
-  must be non-empty and contain every recorded subject (cherry-pick preserves
-  subjects). Merge commits are never reviewed commits: a triage
-  conflict-resolution merge commit is excluded from the recorded subjects and
-  skipped by the replay (`git rev-list --reverse --no-merges
-  origin/main..<replay source>`), and a merge record is never reported missing.
-  The same patch-equivalent range records the subjects before the
-  repair, so a reviewed commit whose patch already landed upstream is not
-  required: its replay is an empty pick that drops it. A reviewed commit whose
-  changes `origin/main` already carries is upstream-subsumed: every line the
-  commit removed is absent from `origin/main` and every line it added is
-  present, allowing an upstream extension of the same added line. Its
-  cherry-pick resolves to main's version (empty or already applied) and it is
-  not required after replay. A zero agent exit
-  whose branch lost a reviewed commit that is neither already upstream nor
-  upstream-subsumed is treated as a failed repair, "reviewed commits missing
-  after replay";
-- when the task also carries a known deterministic `checks-failed` fingerprint
-  and a bounded failed-CI excerpt, and the evidence is not substantive, the
-  same architect/coder pass fixes that failure: it adds exactly one fix
-  commit on top of the replayed commits, never amends a reviewed commit, and
-  the runner runs the path-scoped gate on the final tip. The runner additionally
-  verifies that the fix commit descends from the replay parent, is the only
-  commit on top of it, touches no forbidden path, the worktree is on the task
-  branch, and the tree is clean. The fix's changed paths are read raw
-  (`core.quotepath=false`, NUL-delimited, `--no-renames`, UTF-8 decoded) so a
-  non-ASCII or renamed forbidden path is refused. The single force-push then carries the replay
-  plus the fix, saving one full CI round. A failed combined fix or gate leaves
-  the task blocked for triage and is not pushed;
-- before the leased push, the runner re-fetches `origin` and verifies with
-  `git merge-tree --write-tree --name-only --no-messages` (UTF-8,
-  `core.quotepath=false`) that the replayed local branch still merges cleanly
-  with the refreshed `origin/main`. A conflict means `origin/main` advanced
-  during the repair: the runner re-runs the replay agent within the same repair
-  cycle, rebuilding the plan and brief from the refreshed `origin/main` (the
-  remote branch tip lease source stays the fetched `origin/<branch>`), up to
-  two race retries (three replay attempts). Exhausted retries fail naming the
-  still-conflicting paths; a merge-tree exit above 1 fails closed. A successful
-  repair records the verified `origin/main` tip as its base;
-- only after that verification does the runner push, with the recorded remote
-  tip as an explicit lease:
-  `git push --force-with-lease=refs/heads/<branch>:<recorded tip> origin <branch>`.
-  A remote branch that moved since the runner recorded it fails the lease
-  instead of being overwritten; a failed lease is a failed repair and never
-  drops reviewed code;
-- a successful repair appends a `pr-repair` event and the attempt log, and the
-  runner re-polls checks. A race retry records a distinct `pr-repair` detail
-  (not `repair i/limit`); only non-race conflicts, or races past the bound,
-  consume a `conflict_repair_attempts` attempt. An exhausted or failed repair
-  records the reason and blocks the task.
+### Delivery divergence and stale base
 
 Delivery also tolerates a reviewed tip that was rewritten after the early PR
 push. The architect amends the implementation commit when a review fix lands,
@@ -1034,7 +338,8 @@ same-subject local counterpart and is classified as a divergence, which fails
 safe rather than forcing.
 
 A merge of `origin/main` that conflicts is aborted and the amended tip is
-force-pushed unchanged, so the task-coder delivery-repair path above integrates main.
+force-pushed unchanged, so the task-coder delivery-repair path in
+[queue-triage.md](./queue-triage.md#conflict-repair) integrates main.
 Each replacement records a `tip-replayed` delivery event.
 
 GitHub does not re-run a pull request's merge-ref checks when its base branch
@@ -1046,6 +351,8 @@ and waits for the fresh run. An update that fails, or a genuine branch failure
 after the update, still fails the delivery; the update is never retried within
 the same delivery, and a missing remote branch or a failed fetch is treated as
 up to date rather than as an update attempt.
+
+### Settings and self-tests
 
 The skeleton created by `scripts/queue-control.ps1 -AddTask` or
 `-ApplyProposal` writes `check_wait_minutes = 15` and
@@ -1163,152 +470,30 @@ architect runs the helper once and passes its JSON to the watcher.
 
 ## G3-3 runner reliability
 
-Queue agents do not rebase, replay, cherry-pick onto `origin/main`,
-`git update-ref`, or recreate the branch. If the gate fails only because of
-drift on `main`, they stop and report it. Low review findings are fixed in one
-batch and do not start another reviewer pass; medium or higher findings, and
-`security:` findings, still re-review. `scripts/gate.ps1` runs its docs
-pre-checks concurrently with the Rust build (the test suite runs after the docs
-checks finish), skips the Rust gate for
-a docs-only or scripts-only diff (scripts-only runs the CI script self-tests;
-`-Full` forces the full gate), runs the fixture-freeze check among its docs
-checks, and reuses a prior green Rust tier when only
-documentation or scripts changed since that green tree, and logs the reuse.
-The cache `.local/gate-last-green.json` records per-tier results under
-`tiers.rust` (with the top-level fields as a fallback); any Rust-surface path
-(`sdk/`, `crates/`, `proto/`, `test-harness/`, `samples/rust-sample/`,
-`test-data/`, `config/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`)
-forces the full gate.
-
-
 The G3-3 investigation, the five reliability changes landed from it, and the
 remaining open items are in
 `docs/archive/agent-changes/g3-3-runner-reliability-followup.md`.
+
+## Checkpoint fields
+
+`queue-control.ps1 -Checkpoint` records `commit` at `fixture-committed` /
+`fixture_committed` and `review-fix-done`, and `tip` and `status` at
+`reviewer-start` (`git status --porcelain`, normalized to `\n` line
+endings). The runner's fixture-freeze and reviewer-tree guards read these
+fields; see
+[queue-triage.md](./queue-triage.md#fixture-freeze-and-reviewer-tree-check).
 
 ## Fixture freeze and reviewer tree check
 
 `scripts/check-fixture-freeze.ps1` guards the frozen fixture surface
 (`test-data/expected/`, `docs/test-specs/`, and
-`tools/sqlserver-baseline/Scenarios/`). It has two modes and `-SelfTest`:
-
-- `-FixtureCommit <sha>` checks the commits after the fixture commit up to
-  `-Head <ref>` (default `HEAD`). An empty, missing, or unresolvable SHA fails
-  closed. When the recorded SHA is not an ancestor of the head, the check
-  remaps it by `git patch-id --stable` or by the frozen fixture files'
-  contents on an ancestor commit, logs `fixture freeze: remapped fixture
-  commit <old> to <new>`, and continues. A missing equivalent still fails
-  closed. A changed frozen path
-  is a violation unless every offending commit carries a `Fixture-Revision:`
-  trailer line matching `^Fixture-Revision:[ \t]*\S`; a trailer on a different
-  commit does not exempt the path. Commits reachable from `origin/main` are
-  upstream, not the task's fixture revisions: a merge of `origin/main` brings
-  upstream frozen-path changes into the range without a trailer, and a merge
-  commit that takes an upstream parent's tree entry for the path unchanged is
-  exempt. A merge resolution that changes the path relative to every upstream
-  parent is the task's own change and still needs the trailer. Without a
-  resolvable `origin/main` nothing is excluded (fail closed). Violations print
-  `fixture freeze: <path> changed after fixture commit <short-sha> without a Fixture-Revision trailer`
-  (short SHA is the first 12 characters), sorted ordinal, and exit 1. A clean
-  run prints `fixture freeze passed (<n> files checked)` and exits 0.
-- `-PrBase <ref>` is the CI rule. A changed `test-data/expected/*.json`
-  requires either a scenario change under `tools/sqlserver-baseline/Scenarios/`
-  or an added or removed `# query:` line in the diff of
-  `test-data/expected/*.csv`; a `# name:` change alone does not satisfy it. An
-  unresolvable base fails closed.
-- `-SelfTest` runs the deterministic cases in temp repositories.
-
-`queue-control.ps1 -Checkpoint` records `commit` at `fixture-committed` /
-`fixture_committed` and `review-fix-done`, and `tip` and `status` at
-`reviewer-start` (see the checkpoint fields above). The runner reads them in
-two guards:
-
-- `Test-FixtureFreezeForTask` resolves the task branch tip and runs
-  `check-fixture-freeze.ps1 -FixtureCommit <recorded> -Head <task-branch-tip>`.
-  A missing recorded commit fails with
-  `no recorded fixture commit (fixture-committed event has no commit)`; an
-  unresolvable task branch fails with `cannot resolve task branch '<branch>'`.
-  A tooling fix task (`tooling_fix_for` set) skips the tester and fixture
-  stages, so it has no fixture commit; the guard returns skipped/ok. Its diff
-  is restricted to `scripts/` and `docs/` by the delivery guard. A task whose
-  declared `touches` overlap no frozen path (for example an ADR task touching
-  only `docs/adr/`) and that has no recorded fixture commit also skips the
-  freeze; the guard returns skipped/ok with reason `task touches no frozen
-  path`. Missing or empty `touches` fail closed, and a recorded fixture commit
-  always runs the freeze check.
-- `Test-ReviewerTreeUnchanged` compares the recorded `tip` with the task branch
-  tip, and compares the recorded `status` with `git status --porcelain` when the
-  worktree is at that tip. No `reviewer-start` event is skipped; missing fields
-  fail with `reviewer-start has no recorded tip/status`; a tip change reports
-  `tip <recorded> -> <branch-tip>`; a status change reports
-  `working tree changed during review`. A `triage-fix` event recorded after the
-  last `reviewer-start` whose `commit` is the task branch tip is accepted only
-  when that commit differs from the recorded `tip` and the recorded `tip` is an
-  ancestor of it (an amend or rebase is refused): the runner gated that commit
-  and it advances the tip past the reviewed snapshot. When the recorded commit
-  equals the recorded `tip`, the event does not bypass the working-tree status
-  check.
-  A `review-fix-done` or `operator-fixed` event recorded after the last
-  `reviewer-start` is also accepted: when it records a `commit`, the branch tip
-  must equal that commit, the commit must differ from the recorded `tip`, and
-  the recorded `tip` must be an ancestor of it (an amend or rebase is refused);
-  a legacy `review-fix-done` without a `commit` accepts only an immediate child
-  of the recorded `tip` (one commit, not a later unrelated commit). An
-  `operator-fixed` event (recorded by `-MarkReady` when an operator or the
-  monitor's mechanical pre-repair path fixed the branch outside the queue)
-  carries the branch tip as `commit` and is accepted like a `review-fix-done`
-  with a `commit`. An unchanged tip, including a recorded commit equal to the
-  recorded `tip`, still runs the working-tree status check.
-  A `pr-link` event recorded by the runner after the last `reviewer-start`
-  carries the docs-only commit that records the PR link in the closed tracking
-  items; the branch tip must equal that commit and the recorded `tip` must be
-  an ancestor of it. A later fix commit or catch-up merge on top of it is
-  accepted by the same rules as above.
-  A `review-fix-done` or `operator-fixed` before the last `reviewer-start` is
-  ignored.
-  The reviewer must use `$env:TEMP` for scratch files or clean them up, because
-  untracked files count.
-
-Both guards evaluate the task branch, not the lane worktree's current HEAD, so
-a lane worktree left on another branch does not produce a false
-`not an ancestor of HEAD` or tip-mismatch block. The status snapshot is only
-compared when the worktree is at the task branch tip; the post-checkout guard
-inside `Invoke-Delivery` verifies it after the branch is checked out.
-
-Both guards run before the runner accepts `reviewed` or `pr_open` in the
-post-architect path and the resumed delivery-stage path, and inside
-`Invoke-Delivery` before any push, PR, or merge. On failure the runner blocks
-the task with `last_error = 'fixture freeze: <reason>'` (a single
-`fixture freeze: ` prefix, even though `check-fixture-freeze.ps1` output
-already starts with it) or
-`last_error = 'reviewer tree changed during review: <Reason>'` and appends a
-`fixture-freeze-blocked` or `reviewer-tree-violation` progress event.
-
-When the runner itself rewrites the branch — a delivery-time amended-tip
-replay, a `replayed` push-state replacement, or a conflict-repair replay — it
-re-records the progress: a conflict-repair replay re-records the replayed SHAs
-after verification and the combined-fix gate pass but before the force-push, so
-a failed push or retry does not leave stale SHAs. A retried delivery also
-re-records them before the delivery guards run when the local branch is a
-`replayed` tip of the pushed branch, when either the last `reviewer-start` tip
-equals the branch tip (the reviewer reviewed the current tip) or the task
-progress carries a runner-recorded replay marker (`pr-conflict`, `pr-repair`,
-or `tip-replayed`) after the last `reviewer-start`; a manual rebase or amend
-after review has no marker and is not re-recorded. `Sync-DeliveryBranch` records `tip-replayed` and
-`Invoke-Delivery` re-records whenever it reports a replay/fast-forward detail
-(amended-tip replay, `replayed` push state, behind fast-forward). Each
-`fixture-committed` / `fixture_committed` `commit`, `triage-fix` `commit`,
-`review-fix-done` `commit`, and `pr-link` `commit` that is no longer an ancestor of the branch tip is
-matched by subject, then by `git patch-id --stable`, against the commits in
-`origin/main..<branch-tip>` and updated to its rewritten counterpart when
-exactly one commit matches. The last
-`reviewer-start` `tip` moves to the new branch tip only when its recorded SHA
-was rewritten and uniquely mapped; earlier `reviewer-start` snapshots are left
-untouched. A missing or ambiguous subject match is left stale, so the guards
-fail closed. A manual rebase or amend after review (the branch tip advanced
-past the last `reviewer-start` tip) is not re-recorded; the architect must
-re-checkpoint `fixture-committed` after a rebase/amend. Existing in-flight
-tasks without the recorded fields fail closed
-and block until the operator re-checkpoints or unblocks them.
+`tools/sqlserver-baseline/Scenarios/`): a changed frozen path after the
+recorded fixture commit needs a `Fixture-Revision:` trailer, and a changed
+`test-data/expected/*.json` needs a scenario change or a `# query:` line. The
+runner's `Test-FixtureFreezeForTask` and `Test-ReviewerTreeUnchanged` guards
+block delivery with `fixture-freeze-blocked` or `reviewer-tree-violation`.
+The check modes, guard rules, and re-recording behavior are in
+[queue-triage.md](./queue-triage.md#fixture-freeze-and-reviewer-tree-check).
 
 ## ADR grill
 
@@ -1325,254 +510,13 @@ is reported to the owner; it never blocks the task or the lane. The rule is
 ## Triage and first response on block
 
 Triage is on by default; `-NoTriageOnBlock` opts out for a deterministic run.
-The runner starts one `claude -p --agent task-triage` per blocked task, in the
-lane worktree, one child at a time, before the runner claims the next task, and
-again right after a delivery or architect outcome leaves a task blocked. The
-triage agent is the first responder: it may fix a mechanical failure itself, or
-return `repair` for the runner to route to the architect. An operator block — a
-task whose `last_error` starts with `operator block:` — is never triaged: only
-`-Unblock <id>` returns it to the queue, and `-Done <id>` can finish it.
-
-The triage child runs with
-`--permission-mode acceptEdits` and may edit code, run builds/tests, and commit
-on the task branch. The runner also passes a `--disallowedTools` list that
-denies `git push`, mutating `gh pr` commands (`create`, `merge`, `comment`,
-`ready`), branch rewrites (`reset`, `checkout -B`, `branch -f`), worktree
-changes, and `queue-control`/`queue-runner` calls, so the child cannot push,
-open/merge a PR, or mutate the queue even if it ignores the
-brief. It may not hand-edit `.local/queue/tasks.json`, kill processes, or write
-under `.claude/`. It may not change specs, baselines, protocol definitions, or
-the CodeQL dismissal policy. Direct triage repair is limited to
-`scripts/`, `docs/`, and configuration: a fix under `sdk/`, `proto/`,
-`test-harness/src/bin/` (the mock), or `samples/` is implemented by
-`task-coder`. `task-triage` is a leaf for mechanical/tooling diagnosis, never
-for driver, mock, or sample code. The runner remains the sole mutator of the task
-record and the gate authority; it applies the verdict under a fresh queue lock
-after re-checking that the task is still blocked and still needs triage. The
-verdict is strict JSON:
-
-```json
-{"action":"fix|retry|skip|defer|escalate|repair|tooling",
- "reason":"...","evidence":"short","commit":"<sha or empty>",
- "gate":"<one-line gate result>","substantive":false}
-```
-
-The runner is the information authority. The brief carries the compact task
-record, the progress timeline, the tail of the task's attempt log,
-`git status --short` and `git log --oneline -8` from the lane worktree, the
-current branch tip, the last CI conclusion, and a bounded excerpt of the actual
-failed CI log (fetched once by the runner with `gh run view --log-failed`).
-When the block came from a merge conflict, it also carries the PR number and
-branch, the latest `pr-conflict` paths and `pr-repair` detail, and the locally
-detected conflicting paths.
-
-While the child runs, the runner polls the task every 10 seconds and kills the
-child's process tree as soon as the task no longer needs triage (an operator
-`-MarkReady`, another verdict, or removal). A verdict that arrives after that
-is dropped: when the task is no longer blocked, the drop is recorded as
-`triage-abandoned` (or `triage-fix-abandoned` for a `fix`, naming the commit);
-a blocked-but-settled task is logged only so its settling `triage` event stays
-last. Before spawning, the runner checks whether the last `operator-fixed`
-commit is an ancestor of a branch tip that moved after it on a reviewer-tree
-violation; it records a settling
-`triage escalate: operator-fixed commit <sha> is an ancestor of tip <sha>; re-run -MarkReady <id> with the current tip`
-event instead of spawning another child.
-
-- `fix` — the triage child repaired a mechanical failure
-  itself. Only for a
-  delivery-stage block (`reviewed` or `pr_open`). It must commit on the task
-  branch and report the commit SHA; it may run narrow tests, but the runner is
-  the gate authority and runs the gate on the committed tip in a child process.
-  The gate is scoped to the fix's changed paths: a docs change gets 5 minutes
-  and `gate.ps1 -Base origin/main` (its docs-only self-detection skips Rust), a
-  scripts-only change (only `scripts/` and non-Rust-read `docs/`, with at least
-  one `scripts/` path) gets 10 minutes and the same
-  `gate.ps1 -Base origin/main` command (its scripts-only self-detection skips
-  Rust and runs the CI script self-tests), a Java sample change gets 12 minutes
-  and the CI test step
-  `mvn -B -f samples/java-sample/pom.xml verify`, and anything else, including
-  an empty or mixed list, gets the full D3 gate with 20 minutes. The runner
-  also verifies that the commit exists, descends from the
-  pre-triage tip (or is a pure commit-message amend of the tip: same tree and
-  single parent, different message), is the branch tip, the worktree is on the
-  task branch, the tracked tree is clean, and no forbidden path was touched
-  (`.claude/`, `test-data/expected/`, `docs/test-specs/`, `proto/`,
-  `.github/workflows/`). A workflow change is refused with a pointer to
-  `repair`, so the architect/coder owns it. A `scripts/` path is allowed only when it overlaps the
-  task's declared `touches` (so a tooling task can fix its own script), never
-  for a normal task. A pure commit-message amend of the tip is accepted so a
-  missing `Fixture-Revision:` trailer can be added without rewriting the tree;
-  the runner scopes the gate to the amended commit's own paths (its diff
-  against its parent) and re-records the `fixture-committed`,
-  `review-fix-done`, `triage-fix`, and `reviewer-start` SHAs that pointed at
-  the pre-amend tip, so the fixture-freeze and reviewer-tree guards pass. The
-  `triage-fix` event carries `amend: true`. A triage fix may merge `origin/main` and then commit the
-  fix on top, so the merge commit is not necessarily the tip. The runner
-  fetches `origin` first and finds the newest merge commit on the first-parent
-  chain in `OldTip..commit`; it treats only a non-first parent of that merge
-  that is `origin/main` or an ancestor of it as the merged upstream base. Paths
-  the merge brings in unchanged from that parent are excluded from the
-  forbidden-path and `scripts/` checks, while the fix's own changes remain
-  subject to them. A parent ahead of `origin/main` is not upstream, and a range
-  with no merge commit (a non-merge or fast-forward commit) treats every path
-  as its own. The fix's own paths are the net diff `OldTip..commit` plus paths
-  in `mainParent..commit` that are also upstream, so a merge resolution that
-  deletes an upstream path (or keeps a path upstream deleted) is still checked
-  even when `OldTip..commit` is empty; the empty-change refusal applies only
-  when both the net diff and the fix's own paths are empty and the fix is not
-  a pure commit-message amend of the tip. A path is excluded
-  only when it is upstream and its full tree entry (content and mode) is
-  identical to the current `origin/main` tip, not merely to the merged parent:
-  merging an old ancestor of `origin/main` cannot hide a path `origin/main` has
-  since deleted. Without `origin/main`, every candidate path is the fix's own.
-  A diff that cannot be read fails closed: an unreadable upstream diff excludes
-  nothing, and an unreadable merge-changed diff treats every upstream path as
-  the fix's own. Changed paths are read raw (`core.quotepath=false`,
-  NUL-delimited, `--no-renames`, with git's stdout decoded as UTF-8 rather than
-  the OEM console code page) so non-ASCII paths reach the checks and both sides
-  of a rename are listed; a mode-only change, addition, or deletion is the
-  fix's own. The runner gate is scoped to the union of the net changed paths
-  and the fix's own paths, so it sees merge-resolution changes to upstream
-  paths too.
-  A green runner gate then sets the task to
-  `pending` at stage `reviewed` with `attempts = 0` and records a `triage-fix`
-  event; delivery pushes, opens/updates the PR, and merges. A refused fix
-  records `triage escalate: fix refused: <reason>` with a settling `triage`
-  event, so it is not respawned on every poll; a gate timeout or gate failure
-  instead records `triage escalate: fix refused: <reason>; fix commit
-  <full-sha> remains on <branch>`, so the queue never leaves the gated commit
-  unnamed. If the task
-  state changes while the gate runs, the runner records
-  `triage-fix-abandoned` instead of applying the fix. The runner gates the
-  committed tip and delivers it at stage `reviewed`.
-- `retry` — reset to `pending` with `attempts = 0` and record
-  `triage retry <n>/2: <reason>`. The runner counts prior `triage retry`
-  entries and stops at two per task; a third draw records
-  `triage retry budget exhausted: <reason>` and leaves the task blocked. A
-  retry is refused when the last two `checks-failed` entries share a
-  deterministic fingerprint on the current tip: the same tree and checks would
-  only repeat the same failure.
-- `skip` — keep the task blocked, set `last_error` to `triage skip: <reason>`,
-  and record the verdict. A skipped task does not satisfy dependents.
-- `defer` — leave it blocked, record `triage defer: <reason>`, and print a
-  ready-to-paste `docs/tracking/items/<YYYY-MM>/<id>.md` entry (title, body,
-  rationale) to stdout and the attempt log. The runner does not edit
-  `docs/tracking/items/`.
-- `escalate` — leave it blocked, record the verdict, and print an operator
-  note. The lane keeps running on the other queued tasks; the escalated task
-  stays blocked until an operator unblocks it with `-Unblock <id>`. An
-  escalation never kills a lane or child.
-- `repair` — return a delivery-stage block to the architect for a dedicated
-  repair run with the diagnosis, the CI excerpt, and the full task context.
-  Allowed only
-  when the task is blocked at `reviewed` or `pr_open` and records a
-  machine-checkable failure signal: a `pr-conflict` event (the branch does not
-  merge `origin/main` cleanly) or a delivery-failure fingerprint from a
-  `checks-failed` event (the merged tree fails to build or test). A verdict
-  with neither signal is refused, so a bogus `repair` spends no budget.
-  The runner resets the task to `pending` at stage `implemented` with
-  `attempts = 0`, clears the claim and `last_error`, and records an
-  `architect-repair` event with detail
-  `architect repair <n>/3: <reason>`; it does not append a trailing `triage`
-  event. The repair architect is the authority: it may fix the failure itself
-  or spawn `task-tester`, `task-coder`, and `task-reviewer`; it fast-forwards
-  the branch, merge-forwards `origin/main`, runs the full D3 gate, commits the
-  fix, checkpoints `review-fix-done` (recording the fix commit so the
-  reviewer-tree guard accepts the repair tip), and checkpoints `reviewed` with
-  `-Notes`. It does not push, open a PR, or merge. The budget is one repair per distinct failure signature, with a
-  hard cap of three, counted only from `architect-repair` events and
-  independent of `conflict_repair_attempts` and `pr-repair`. The same
-  fingerprint is refused (`this failure signature was already repaired`), so a
-  newly revealed, distinct CI failure gets a new repair while a loop cannot.
-  A `repair` verdict whose evidence names a substantive spec, baseline, or
-  protocol item (`test-data/expected/`, `function-baselines.json`,
-  `query-baselines.json`, `docs/test-specs/`, `proto/`, or a spec/baseline/
-  protocol conflict) is refused unless the verdict carries
-  `"substantive": false`; marker matching ignores a marker inside a negated
-  clause ("not a protocol conflict"). A refusal keeps the task blocked with
-  `triage escalate: architect repair refused: <reason>` and a settling
-  `triage` event.
-  A repair run that exits without reaching `reviewed`/`done` (no change
-  committed) or exits non-zero blocks the task once with an operator marker
-  (`repair-no-fix` plus `blocked`, `last_error` starting `operator block:`)
-  instead of retrying the same brief. The operator fixes the branch outside
-  the queue and runs `-MarkReady <id>` to resume delivery from the marker.
-- `tooling` — queue a runner or tooling hotfix and leave the blocked task for
-  it to unblock. Allowed only when the task is blocked at `reviewed` or
-  `pr_open`, the failure is in the runner or its tooling rather than the task's
-  driver code, and no earlier `tooling-fix-queued` event spent the budget. The
-  runner appends a `fix/tooling-<slug>-<n>` task whose `tooling_fix_for` is the
-  blocked task's id, records `tooling-fix-queued`, and leaves the blocked task
-  blocked. When that fix merges, delivery resets the original task to
-  `pending` with `attempts = 0`, clears its claim and `last_error`, and
-  records `tooling-fix-merged`. Delivery also sets the reload flag when any
-  merged PR changed `scripts/queue-runner.ps1`, `scripts/harness-invocation.ps1`,
-  or any `scripts/queue-runner/*.ps1` submodule, so a runner fix merged by a
-  normal feature task is picked up too; the lane reloads from the primary
-  checkout only when that checkout is clean and on `main` and the script hash
-  actually changed. The same sync runs after every task and periodically while
-  idle, so a merge by a human or another lane is picked up without waiting for
-  a delivery. A `tooling` verdict whose evidence names a substantive spec,
-  baseline, test-spec, protocol, or security-policy item
-  (`test-data/expected/`, `function-baselines.json`, `query-baselines.json`,
-  `docs/test-specs/`, `proto/`, a CodeQL dismissal, or a standing approval) is
-  refused: the task stays blocked with
-  `triage escalate: tooling repair refused: <reason>` and a settling `triage`
-  event. Marker matching ignores a marker inside a negated clause ("not a
-  `test-data/expected/` change"), as for `repair`. The fix task is limited to
-  `scripts/` and `docs/`; delivery refuses
-  its PR when the diff touches anything else, is empty, or edits a dismissed
-  rule list or the standing approval, and a task that is itself a tooling fix
-  never queues another. The hard budget is one tooling fix per task, counted
-  only from `tooling-fix-queued` events.
-
-### Delivery failure fingerprints
-
-Every `checks-failed` event records a `fingerprint` (a hash of the sorted
-failing check names and the normalized first failing assertion), the branch
-`tip` that produced it, and a `kind` (`deterministic`, `check-wait`,
-`stale-base`, or `unknown`). The task record mirrors `failure_signature`,
-`failure_tip`, and `failure_kind`. The fingerprint excludes the branch tip, so
-a repair that changes the tip but not the failure is recognized as the same
-failure.
-
-Before claiming a `pr_open` task, the runner compares the trailing two
-`checks-failed` entries with the current tip. When both carry the same
-`deterministic` fingerprint and the tip is unchanged, the runner records
-`delivery-blocked-identical`, blocks the task, and does **not** spend another
-attempt: re-running the same tree would only reproduce the same checks. The
-task then goes to triage (or `fix`/`repair`). A different tip, a different
-fingerprint, or a `check-wait`/`unknown` outcome does not trigger the guard.
-`checks-failed` entries recorded before the last `tooling-fix-merged` event are
-ignored: a runner fix changes the checks without changing the branch tip, so the
-failures from before the fix no longer predict the next run. The guard also
-treats a legacy `runner-reloaded` event as the same boundary; no current writer
-emits it.
-
-### Sensitive deliverables
-
-A task whose `touches` overlap `.claude/` cannot run in a non-interactive lane:
-the harness denies the write, and `Edit(**)` does not override it. Queue intake
-(`queue-control.ps1 -AddTask` and `-ApplyProposal`) refuses such a task; pass
-`-AllowSensitiveDeliverable` only to record an operator-applied task, which
-stamps `sensitive_deliverable` and is still blocked by the runner's pre-claim
-guard with an `operator block:`. The queue planner and proposer are told never
-to schedule a `.claude/` deliverable; if the change is required, it goes in
-the task's `notes` for the main session to apply.
-
-An invalid or missing verdict is recorded as a `triage-invalid` progress event
-with detail `triage invalid: ...` and changes no status, so a bad response
-cannot move a task. Credential-shaped text is scrubbed from `last_error` and
-triage details, and the `[claude-code:unrecognized_model]` banner is never used
-as a failure reason. It is not a settled verdict, so a later poll may triage
-the task again; after two consecutive `triage-invalid` events the runner
-records a settling `triage` event so a persistently bad child is not respawned
-on every poll. The guard that skips a blocked task whose latest progress entry
-is `triage` keeps `skip`, `defer`, `escalate`, a refused `repair`/`fix`, and an
-accepted `tooling` from spawning a child on every poll; a `retry`, an allowed
-`repair`, or a `fix` re-claims the task, so its next block is triaged again.
-Every verdict and triage stdout is appended to the task's attempt log, or to
-`<task>-triage.log` in the queue logs directory when no attempt log exists.
+The runner starts one `claude -p --agent task-triage` per blocked task as the
+first responder: it may fix a mechanical failure itself or return `repair` for
+the runner to route to the architect. An operator block (`operator block:`) is
+never triaged; only `-Unblock <id>` returns it to the queue. The verdicts
+(`fix`, `retry`, `skip`, `defer`, `escalate`, `repair`, `tooling`), the fix
+verification rules, failure fingerprints, and triage-invalid handling are in
+[queue-triage.md](./queue-triage.md#triage-and-first-response-on-block).
 
 ## Locking contract
 
@@ -1584,8 +528,8 @@ queue, and re-reads the file after acquiring it:
 
 - the claim loop (stale-claim reset, attempt exhaustion, lane selection, claim);
 - every `scripts/queue-control.ps1` mutation: `-AddTask`, `-ApplyProposal`,
-  `-Checkpoint`, `-SetLane`, `-Unblock`, `-MarkReady`, `-Block`, `-Done`, and
-  `-Remove`;
+  `-Checkpoint`, `-SetLane`, `-Unblock`, `-MarkReady`, `-Block`, `-Done`,
+  `-Remove`, and `-ExcludeSubItem`;
 - the delivery writes (`pr-submitted`, `stage: pr_open`, merged, delivery
   failure);
 - `Set-TaskFailure` and the delivery progress events.
@@ -1649,9 +593,8 @@ two independent chains, so the queue keeps writing.
 
 ## Branch and delivery
 
-A lane worktree must not check out local `main`: the other worktree may have
-it checked out, and a merged feature branch leaves stale state. Create or
-resume the feature branch from the remote tip:
+A lane worktree must not check out local `main`; create or resume the feature
+branch from the remote tip:
 
 ```powershell
 git fetch origin
@@ -1659,19 +602,10 @@ git checkout -b <branch> origin/main   # or: git checkout <branch>
 ```
 
 Delivery pushes the feature branch, opens or finds the PR, waits for checks,
-runs `gh pr merge --squash --delete-branch` from the feature branch, and then
-`git fetch origin`. It leaves the worktree on the feature branch, so both
-worktrees can deliver without contending for local `main`. The next task
-branches from the freshly fetched `origin/main`, and the lane's environment
-sync keeps the primary checkout's local `main` current as well (see
-[Two worktrees, one queue](#two-worktrees-one-queue)).
-
-The runner auto-merges everything else (queued tasks not touching
-CODEOWNERS paths); a PR that touches a CODEOWNERS path waits for a human merge.
-Outside the queue, the agent that opened the PR opens it and watches its checks
-and does not merge; a human merges PRs that touch CODEOWNERS paths. An
-out-of-band PR merged by an agent at the user's request uses the same
-`gh pr merge --squash --delete-branch` method.
+and squash-merges with `gh pr merge --squash --delete-branch`. The runner
+auto-merges queued tasks not touching CODEOWNERS paths; a CODEOWNERS PR waits
+for a human merge. See [ai-assisted-development.md §8 Safety rails](./ai-assisted-development.md#8-safety-rails)
+and [Delivery overlap](#delivery-overlap).
 
 ## Delivery overlap
 
@@ -1723,25 +657,7 @@ records the link for those items (`-Pr`, `-PrJson`, `-FromQueue`, `-DryRun`).
 
 ## Proposer and architect instructions
 
-The proposer assigns `queue: 1` to implementation work (Phases 5, 7, and 8
-code) and `queue: 2` to Phase 6 setup or Driver Manager work and Phase 8
-documentation/test-spec tasks. It also emits `touches` for every task: the
-repo-relative files or directory prefixes the slice will change. A task without
-`touches`, or with a sibling that lacks them, is never rebalanced. The run-mode
-architect brief carries the task's lane, the branch-from-`origin/main` rule,
-the `scripts/queue-control.ps1 -Checkpoint` command against the absolute
-queue path, and the fixture-freeze rule: a commit after the recorded fixture
-commit that touches a frozen path must carry a `Fixture-Revision:` trailer or
-the architect resumes the tester and re-checkpoints `fixture-committed`.
-
-`.claude/agents/queue-proposer.md` (the rename in
-`docs/archive/agent-changes/queue-proposer-agent.md`, applied 2026-12-24),
-`.claude/agents/task-architect.md`, and `.claude/commands/queue.md` are
-harness-guarded. The proposer file carries the lane and `touches` rules; the
-progress, lane/worktree, and `/queue next <lane>` edits in
-`docs/archive/agent-changes/agent-progress-contract.md` (applied 2026-12-11) and the
-checkpoint, `-AddTask`, and `-Unblock` retargeting in
-`docs/archive/agent-changes/queue-checkpoint-command.md` (applied 2026-12-24) are in
-`.claude/`. Only the remaining drafts are pending; a main session applies them
-under `.claude/`. The runner briefs and this file carry the contract until
-then.
+The proposer assigns lanes and emits `touches`; the architect brief carries
+the lane, branch-from-`origin/main` rule, checkpoint command, and
+fixture-freeze rule. The rules live in `.claude/agents/queue-proposer.md`,
+`.claude/agents/task-architect.md`, and `.claude/commands/queue.md`.

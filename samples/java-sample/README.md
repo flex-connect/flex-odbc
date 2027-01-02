@@ -8,7 +8,7 @@ in-memory H2 database from the source CSVs and executes the host-normalized
 ANSI text. The implementer-facing contract is
 [docs/developer/sidecar-guide.md](../../docs/developer/sidecar-guide.md).
 
-A step-by-step Power BI Desktop demo is in [docs/developer/java-power-bi-demo.md](../../docs/developer/java-power-bi-demo.md).
+A step-by-step Power BI Desktop demo is in the `flex-odbc-trino` repository at `docs/developer/java-power-bi-demo.md`.
 
 The catalog keys are the host normalizer's ANSI output; the host normalizes
 unconditionally (ADR 0017 §7), so a raw T-SQL spelling that reaches the backend

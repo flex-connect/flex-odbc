@@ -1,5 +1,7 @@
 # Delivery phases
 
+Archived from `docs/developer/phases.md`.
+
 Phases are historical delivery labels. They are still used by the frozen test
 specs under `docs/test-specs/phase-<n>/` and by the queue task `phase` field;
 they are not a current work plan. The full phase history and ledger are in

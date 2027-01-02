@@ -532,15 +532,8 @@ access/refresh File/Env keys never reach the wire: the host rejects them with
 **OAuth2 provider metadata.** The sidecar is the admin-configured source of
 truth for OAuth2 provider and client configuration (owner decision 2026-12-17).
 `AuthConfigResponse.oauth2` (`OAuth2Provider`) carries the provider metadata
-the host uses; there is no connection-string/DSN override. Setting any
-sidecar-owned key (`OAuth2Preset`, `OAuth2Flow`, `OAuth2ClientId`,
-`OAuth2ClientAuth`, `OAuth2DiscoveryUrl`, `OAuth2Issuer`,
-`OAuth2AuthorizationEndpoint`, `OAuth2TokenEndpoint`,
-`OAuth2DeviceAuthorizationEndpoint`, `OAuth2Scope`, `OAuth2RedirectUri`,
-`OAuth2HttpTimeoutMs`, `OAuth2InteractiveTimeoutMs`) is `IM001` by presence,
-before inference, `auth_config`, or `connect`. Secrets (`OAuth2ClientSecret`,
-literal `OAuth2AccessToken`/`OAuth2RefreshToken`) and `OAuth2Proxy` stay
-host-side.
+the host uses; there is no connection-string/DSN override. Key ownership,
+discovery, flows, and redaction are in [oauth.md](./oauth.md).
 
 | Field | Meaning |
 |---|---|
@@ -561,21 +554,9 @@ host-side.
 
 Fields 7-14 and the `OAUTH2_FLOW_DEVICE_CODE`/`OAuth2ClientAuth` enum additions
 are optional, wire-compatible additions; the host reads them only when the
-sidecar advertises `supports_auth_config`, so there is no version bump. The
-host validates every provided provider value fail-closed as `IM001`: unknown
-`default_flow`/`client_auth` enum values, a default flow not in a non-empty
-`flows` list, an unknown or `UNSPECIFIED` `flows` entry, a non-https
-`discovery_url` or endpoint, an invalid `redirect_uri` for authorization code,
-a missing per-flow setting (client id, secret, or required endpoint/discovery),
-and `device_code` with `OAuth2ClientSecret`. A malformed reply enum in
-`methods` or `required` is `HY000`. A literal `OAuth2AccessToken` skips
-discovery and acquisition but every provided provider value is still validated;
-the `device_code` client-secret prohibition still applies.
-
-Discovery uses the provider `discovery_url` when set, else the provider
-`issuer`; no discovery runs when the provider endpoints already satisfy the
-selected flow. The host fetches a `discovery_url` exactly as supplied, and an
-issuer-derived URL otherwise.
+sidecar advertises `supports_auth_config`, so there is no version bump. A
+malformed reply enum in `methods` or `required` is `HY000`. Provider-value
+validation, discovery, flows, and redaction are in [oauth.md](./oauth.md).
 
 `token_response_fields` adapts the host-driven path to an IdP whose token
 response renames a standard field or returns an absolute expiry. The map names
@@ -588,14 +569,6 @@ reuse another slot's reserved RFC 6749 default name (for example
 cross-name, or an unknown expiry mode is `IM001` before any token request. A
 missing `expires_in` keeps an unknown expiry (`expires_at = 0`) and a missing
 `refresh_token` keeps the fresh/interactive fallback.
-
-A sidecar never supplies a client secret, refresh token, or access token. A
-non-https `discovery_url` or provider endpoint is `IM001`; a malformed
-document, a missing endpoint, or a non-https endpoint in the fetched document
-is `HY000`; a network or TLS failure is `08001`; an issuer mismatch is `IM001`.
-The host redacts `OAuth2AccessToken`, `OAuth2RefreshToken`, and
-`OAuth2ClientSecret` in diagnostics, trace, `Debug`, recorded HTTP bodies, and
-the `SQLDriverConnect` output string (`***`).
 
 ## Enumeration (ADR 0019)
 
@@ -1347,337 +1320,40 @@ Cancellation is capability-negotiated, not a protocol version bump:
 # 10. Configuration and registration
 
 The host reads configuration only from the registered `ODBCINST.INI` driver
-key, resolved under `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>` in the 64-bit
-view. There is no `driver.properties` and no `FLEX_ODBC_CONFIG`; the process
-current directory is never searched. A value may be `REG_SZ` or
-`REG_EXPAND_SZ`; the host expands `%VAR%` references in an expandable value.
-A deployment test may set `FLEX_ODBC_ODBCINST_ROOT` to a path relative to
-`HKCU`.
+key (`HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>`, 64-bit view; `REG_SZ` or
+`REG_EXPAND_SZ`). A sidecar is registered with `TransportEndpoint` and
+`ProtocolType=protobuf`; launch mode registers `SidecarLaunchExecutable`
+instead and the host mints the endpoint, token, and certificate per spawn.
 
-Required in the operator-started mode:
-
-```text
-TransportEndpoint = https://sidecar.example.internal:443
-ProtocolType      = protobuf
-```
-
-`TransportEndpoint` must be `https://host[:port]` with no userinfo, path,
-query, or fragment. `ProtocolType` is case-insensitive. Outside launch mode
-every endpoint requires at least one client credential: a client certificate
-and key pair, a token file, or both, for loopback and remote alike. Server
-trust comes from the Windows system trust store outside launch mode; the
-sidecar's certificate must chain to a CA the machine store trusts (ADR 0008
-decision 2). Launch mode trusts a per-child pin instead and reads no material
-value.
-
-In launch mode (ADR 0021) the host owns the address, so no endpoint is
-configured:
-
-```text
-ProtocolType            = protobuf
-SidecarLaunchExecutable = C:\Program Files\flex-odbc\flex-odbc-mock-sidecar.exe
-SidecarLaunchArgs       = --flag value
-```
-
-- `SidecarLaunchExecutable` is an absolute path to an existing file. Present
-  and non-empty enables launch mode; it is process lifecycle, not a transport,
-  and is not an alias for the retired `SidecarCommand` or `SidecarLaunch`.
-- `SidecarLaunchArgs` is optional and passed verbatim: no shell, no `%VAR%`
-  expansion, and no split by the host. It carries no material path and must not
-  set `--bind`/`-bind` or contain `{port}`; the host owns the bind address and
-  the per-spawn port.
-- The host owns the material: at each spawn it mints a random bearer token and
-  an ephemeral self-signed server certificate (SAN `127.0.0.1`) with its key,
-  appends `--bind 127.0.0.1:<port>` and the bare `--launch-material-stdin` flag
-  to the configured args, writes the three-block payload to the child's stdin,
-  and closes it. No secret is written to disk, argv, or the environment, and
-  the buffers are zeroized. The host pins that child's certificate and presents
-  the minted token; it presents no client certificate and never falls back to
-  the system store.
-- In launch mode `TransportEndpoint` is optional and unread: the host chooses a
-  free loopback port at each spawn and dials `https://127.0.0.1:<port>`. The
-  other transport keys, including `TransportTlsCert`, `TransportTlsKey`,
-  `TransportTlsServerName`, `TransportTokenFile`, and `TransportIdleTimeoutMs`,
-  are unread too; a present value is ignored even when malformed. Launch mode
-  reads only `ProtocolType`, `SidecarLaunchExecutable`, `SidecarLaunchArgs`,
-  `SidecarLaunchTimeoutMs`, and `SidecarIdleTimeoutMs`.
-- A launch-only key is *present* configuration, so a missing `ProtocolType` or
-  other unusable launch value is `IM001` at the connect entrypoints, never
-  `IM002`.
-- The host captures the child's stderr through a pipe (stdout stays inherited).
-  A reader thread drains it for the child's whole lifetime, redacts exact
-  contiguous token bytes and literal PEM blocks before anything is stored or
-  mirrored, keeps a bounded redacted tail (newest 4096 bytes, at most 20
-  lines), and mirrors it through its own duplicated host-stderr handle. Each
-  failed attempt emits one `flex-odbc: launched sidecar failed:` line; an early
-  exit or pin-mismatch exhaustion carries the exit code and bounded tail in the
-  failure message, while a readiness-deadline expiry keeps the `Timeout` message
-  and puts the tail only on the diagnostic line. Finishing a capture uses one
-  shared 2 s drain budget and detaches a still-blocked thread at the bound.
-
-A sidecar may accept a bare `--launch-material-stdin` instead of the three
-material file flags. With it, the server reads its certificate chain PEM (leaf
+A sidecar that supports launch mode must accept the bare
+`--launch-material-stdin` flag and read its certificate chain PEM (leaf
 first), unencrypted private-key PEM (PKCS#8, PKCS#1, or SEC1), and bearer token
-from its inherited stdin before it binds. The payload is exactly three blocks,
-each a 4-byte little-endian length followed by that many bytes, capped at
-1 MiB. The token is ASCII-trimmed and must then be non-empty printable ASCII,
-and the key must match the leaf certificate. The flag cannot be combined with
-`--tls-cert`, `--tls-key`, `--token-file`, or `--client-ca`; a malformed or
-mismatched payload is a stderr startup error that opens no listener and
-contains no secret. The host appends this flag itself in launch mode and writes
-the payload; a sample or sidecar started by the harness still gets the file
-flags. A sidecar built before #739 rejects the host-appended
-`--launch-material-stdin` at argument parsing with a non-zero exit: the Java
-and Rust samples print `--launch-material-stdin requires a value`, and the C#
-sample prints `unknown flag: --launch-material-stdin`. The host does not
-special-case the message; it captures and surfaces it like any other early
-exit. Rebuild the sidecar to fix it.
+from inherited stdin before binding. The payload is exactly three blocks, each
+a 4-byte little-endian length followed by that many bytes, capped at 1 MiB; the
+token is ASCII-trimmed and must be non-empty printable ASCII, and the key must
+match the leaf certificate. The flag cannot be combined with `--tls-cert`,
+`--tls-key`, `--token-file`, or `--client-ca`; a malformed or mismatched
+payload is a stderr startup error that opens no listener and contains no
+secret.
 
-```text
-TransportIdleTimeoutMs  = 300000
-SidecarLaunchTimeoutMs  = 10000
-SidecarIdleTimeoutMs    = 300000
-TransportTlsCert        = client.pem          # not read in launch mode
-TransportTlsKey         = client-key.pem      # not read in launch mode
-TransportTlsServerName  = sidecar.example.internal  # not read in launch mode
-TransportTokenFile      = sidecar.token       # not read in launch mode
-```
-
-`TransportIdleTimeoutMs` is the host's idle close, in decimal milliseconds;
-absent or empty is 300000 and `0` disables it. It is not read in launch mode,
-where `SidecarIdleTimeoutMs` bounds the child instead. A negative, non-numeric,
-or overflowing value is present-but-unusable configuration (`IM001` at a
-connect entrypoint).
-
-There is no `TransportMaxCallMs` value; a stale one is ignored (ADR 0044).
-
-`SidecarLaunchTimeoutMs` is the readiness deadline for a spawned child, in
-decimal milliseconds; absent or empty is 10000 and `0` disables the deadline.
-`SidecarIdleTimeoutMs` is the idle-stop grace in decimal milliseconds; absent
-or empty is 300000 and `0` disables the idle stop. It is read only in launch
-mode; without `SidecarLaunchExecutable` it has no effect. A negative or
-non-numeric value
-for either timeout is present-but-unusable configuration.
-
-There is no `TransportTlsCa` value; a stale one is ignored. Outside launch
-mode, a private or enterprise root is distributed to the machine store by OS
-policy, not named in the driver key. Launch mode reads no root: the host pins
-the certificate it minted for that child (ADR 0008 decision 12).
-
-Paths are absolute or relative to the DLL directory; there is no `~`
-expansion, and environment variables are expanded only when the registry
-value is `REG_EXPAND_SZ`. The token is the first line of the file with
-ASCII whitespace trimmed. Outside launch mode, material is read once at
-`SQLAllocHandle(SQL_HANDLE_ENV)`; an idle reopen reuses the retained plan, so
-there is no reload or rotation, and a changed certificate or token requires a
-new environment. Launch mode mints fresh material at each spawn, so a relaunch
-after an idle stop picks up a new token and certificate.
-
-The values `TransportType`, `SidecarCommand`, and `IpcTimeoutMs` are ignored.
-The `SidecarLaunch*` values are not aliases for the retired `SidecarCommand`
-(a full command line): a stale `SidecarCommand` stays unknown and cannot start
-a process. Outside launch mode, a driver key carrying `transport.token` or
-`transport.token.env` is ignored; `TransportTokenFile` is the only token
-source. An empty value counts as absent.
-
-A minimal registration for an operator-started local sidecar:
-
-```powershell
-$key = 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc'
-$dll = (Resolve-Path 'target\release\flex_odbc.dll').Path
-New-Item -Path $key -Force | Out-Null
-New-ItemProperty -Path $key -Name Driver -Value $dll `
-  -PropertyType String -Force | Out-Null
-New-ItemProperty -Path $key -Name ProtocolType -Value 'protobuf' `
-  -PropertyType String -Force | Out-Null
-New-ItemProperty -Path $key -Name TransportEndpoint `
-  -Value 'https://127.0.0.1:8443' -PropertyType String -Force | Out-Null
-# Server trust comes from the Windows system store; no TransportTlsCa value.
-New-ItemProperty -Path $key -Name TransportTokenFile -Value 'sidecar.token' `
-  -PropertyType String -Force | Out-Null
-```
-
-Launch mode is registered with the same script:
-
-```powershell
-.\scripts\build-sdk.ps1 -Register `
-  -SidecarLaunchExecutable "$PWD\target\debug\rust-sidecar.exe"
-```
-
-`-Register -SidecarLaunchExecutable` writes only `ProtocolType`,
-`SidecarLaunchExecutable`, `SidecarLaunchArgs` (when non-empty),
-`SidecarLaunchTimeoutMs`, and `SidecarIdleTimeoutMs`. It mints no certificate,
-key, or token file, imports nothing into `Cert:\CurrentUser\Root`, and expands
-no `{cert}`, `{key}`, or `{token}`; it removes a stale `TransportEndpoint` and
-the retired `SidecarLaunch`. It rejects `-TransportEndpoint`, `-Port`, and
-`-TokenFile` in launch mode, and `-NoTrustStore` has no effect there.
-
-`scripts\build-sdk.ps1 -Register` without launch values takes the endpoint and
-credential without `-TlsCa`; the driver reads no `TransportTlsCa` value (server
-trust is the Windows system store). The full key
-reference, endpoint
-grammar, TLS provisioning, and
-the configuration and transport failure SQLSTATE table are in
-https://github.com/flex-connect/flex-odbc/blob/main/docs/developer/grpc-deployment.md.
+The full driver-key reference, endpoint grammar, TLS provisioning, launch-mode
+rules, and configuration/transport failure SQLSTATEs are in
+[grpc-deployment.md](./grpc-deployment.md).
 
 # 11. Testing a sidecar
 
 `flex-odbc-test-harness` drives the host through its ODBC lifecycle against a
-sidecar. It can link the SDK library or load a built DLL, and it starts each
-sidecar command once as a gRPC server.
+sidecar. The harness CLI, tiers, and sample test commands are in
+[test-harness/README.md](../../test-harness/README.md); the prebuilt developer
+bundle is in [BUILD.md](../../BUILD.md#developer-bundle); the mock sidecar's
+`MOCK_SIDECAR_*` environment variables are in
+[DEVELOPMENT.md](../../DEVELOPMENT.md#the-mock-sidecar).
 
-For an implementer without a Rust toolchain, the developer bundle
-(`flex-odbc-<version>-dev-x64.zip`) ships the prebuilt harness, the mock
-sidecar, `flex_odbc_debug.dll` (the `test-trust-roots` host build),
-`flex_odbc_setup_debug.dll` with `config/setup-schema.json`,
-`flex_odbc_dm_proxy.dll`, `proto/`, `test-data/`, this guide,
-`docs/developer/dm-proxy.md`, and Java/C#/Rust sample sources as reference
-source. No Rust crates or workspace manifest are shipped, and project/build
-files are not included. Extract it and run from the extracted directory:
+A sidecar that supports launch mode must accept `--launch-material-stdin`; the
+payload and flag rules are in [§10](#10-configuration-and-registration).
 
-```text
-flex-odbc-test-harness.exe --dll flex_odbc_debug.dll --sidecar "<command>"
-```
-
-`test-data/` resolves beside the executable, so no `FLEX_ODBC_TEST_DATA` is
-needed. Use the bundled `flex_odbc_debug.dll` for `--dll` + `--sidecar` runs:
-the release `flex_odbc.dll` fails with `test trust seam absent` because the
-harness injects the minted CA through the `test-trust-roots` seam. The release
-`flex_odbc.dll` is for Driver Manager (`--dm`) runs and real ODBC
-applications; it is not bundled.
-
-Direct ODBC tests without an MSI install load the bundled
-`flex_odbc_debug.dll` and use host-launched mode (`SidecarLaunchExecutable` /
-`SidecarLaunchArgs`) with an isolated HKCU driver key via
-`FLEX_ODBC_ODBCINST_ROOT`; no MSI install or HKLM write is needed.
-
-Sidecar-specific `SQLGetTypeInfo` rows can differ from the host's 18-row
-fallback (19 columns; capability-gated by `supports_type_info`, ADR 0026).
-Implementers should capture `SQLGetTypeInfo`, `SQLDescribeCol`,
-`SQLColAttribute`, and `SQLGetData` with an ODBC-level test rather than
-assuming the harness's type-info expectations.
-
-```text
-flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries]
-                       [--parameters] [--sidecar <command>]...
-```
-
-- `--library` drives the SDK library linked into the harness.
-- `--dll <path>` loads a built `flex_odbc.dll`. Without either flag, the
-  harness loads the newest built DLL under `target` (release or debug,
-  including build-script output), falling back to `--library`.
-- `--sidecar <command>` is a bare gRPC server command line and is repeatable.
-  The harness appends its own `--tls-cert`, `--tls-key`, `--bind
-  127.0.0.1:0`, and `--token-file` flags, waits for the server's
-  `grpc listening on <addr>` stderr line, and then points the driver key at
-  that endpoint. There is no `--grpc` flag in the harness or the samples; a
-  command that expects one is rejected as an unknown flag.
-- A sample may also accept a bare `--launch-material-stdin`, which reads the
-  three-block payload from the child's stdin instead of the material files.
-  The harness appends the file flags, so the two cannot be combined; use the
-  stdin flag only with a supervisor that writes the payload itself. The host
-  appends it in launch mode (ADR 0021 decision 9). An older sample that predates
-  #739 rejects the flag (the Java and Rust samples print
-  `--launch-material-stdin requires a value`; the C# sample prints
-  `unknown flag: --launch-material-stdin`); in launch mode that rejection is
-  captured and surfaced in the diagnostic.
-- If no `--sidecar` is given, the harness reads newline-separated commands from
-  `FLEX_ODBC_CONFORMANCE_SIDECARS`; with neither, it runs an in-process TLS
-  CSV server.
-- `--replay` runs the captured function-baseline scenarios. `--queries` runs
-  the execute, fetch, and `SQLGetData` tier and compares the rows with
-  `test-data/expected/query-baselines.json`. `--parameters` binds each
-  `test-data/expected/parameter-baselines.json` case's values with
-  `SQLBindParameter`, executes, fetches, and compares the rows with the same
-  rules. The three combine.
-- `--dm` runs an opt-in tier through the Windows Driver Manager against an
-  already-registered driver and DSN. It cannot be combined with `--library`,
-  `--dll`, `--sidecar`, `--replay`, `--queries`, or `--parameters`.
-- `--allow-unsupported` is legal only for a starter sample (ADR 0015). A
-  starter advertises its gaps in `HelloResponse.unimplemented_functions`
-  (§5); the harness skips a scenario only when the function is declared and
-  the call the baseline expects to succeed returns `HYC00` or `IM001`. It
-  never turns a wrong value, SQLSTATE, return code, or message into a skip, and
-  it never attributes a host-generated `HYC00` to a backend: an undeclared
-  function's `HYC00` fails even with the flag. A stale declaration must be
-  exercised and must actually fail once, so a function that starts working
-  cannot silently stay on the skip list. The flag also prints a coverage table
-  (function → implemented / not implemented), which is the implementer's to-do
-  list. Query cases for a starter are selected with `--case <name>` rather than
-  skipped by SQLSTATE. The mock and the Java sample declare no unimplemented
-  functions and reject the flag; they run strict.
-
-The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-data/` for every sidecar it
-starts. The CSV samples load their fixtures lazily, once per accepted channel;
-a load failure rejects that channel and the server keeps serving.
-
-A representative run against the Rust sample:
-
-```powershell
-cargo build --release -p flex-odbc
-cargo build -p flex-odbc-rust-sample
-cargo build -p flex-odbc-test-harness
-target\debug\flex-odbc-test-harness.exe --dll target\release\flex_odbc.dll `
-  --queries --case customer_types --case longvarchar_20kb --sidecar "target\debug\rust-sidecar.exe"
-```
-
-`--replay`, `--queries`, and `--parameters` are the golden suite. It runs
-against the mock in `test-harness/tests` and unchanged against the Java sample.
-The reduced Rust and C# starters declare their gaps (ADR 0015) and run the
-lifecycle plus `--queries --case customer_types --case longvarchar_20kb`; they
-take no part in the function-replay wave. The full request matrix (every protocol-v1 body,
-connect/disconnect, statement lifecycle, fetch, catalog/`get_info`/
-`describe_param`, auth, cancel, the 64 MiB bound, and the bounded idle close) is
-exercised in the Java sample's test suite and in the C# server suite, which
-routes every body while the CSV starter answers the catalog, execute,
-`SQLSetPos`, and forwarded-attribute requests with `HYC00`
-(`dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj --nologo` and
-`mvn -B -f samples\java-sample\pom.xml verify`), and through this tier in
-`scripts/test.ps1` and the `csharp-sample`/`java-sample` CI jobs. The contract
-is `docs/test-specs/phase-7/grpc-cross-language-host-tiers.md`.
-
-Sample enumeration adoption is covered by each sample's own suite and by
-`configured_sample_sidecars_answer_enumeration_consistently` in
-`test-harness/tests/setup_schema_enumeration.rs`: when
-`FLEX_ODBC_CONFORMANCE_SIDECARS` is set, it runs the host's setup probe against
-every configured command and requires an unsupported or well-formed per-scope
-answer from each, so the probe is exercised against each real implementation,
-not only the mock.
-
-The SDK conformance fixture is `flex-odbc-mock-sidecar.exe`, built by
-`cargo build -p flex-odbc-test-harness`. It is the mock, not a starting point.
-Its behavior is driven by `MOCK_SIDECAR_*` environment variables:
-
-- `MOCK_SIDECAR_MODE` selects a fault or shape: `ok`, `exec-fail`,
-  `fetch-batches`, `wrong-request-id`, `no-response-body`, `hang`,
-  `hang-<operation>`, `slow`, `cancel-hang`, the `auth-*` modes, and the
-  catalog-specific failures. The binary's module comment is the full list.
-- `MOCK_SIDECAR_TXN_CAPABLE=<0-4>` sets the `SQL_TXN_CAPABLE` answer
-  (default `0`, `SQL_TC_NONE`); `MOCK_SIDECAR_WITHHOLD_TXN_CAPABLE=1` withholds
-  `HelloResponse.supports_txn_capable` (default advertised);
-  `MOCK_SIDECAR_TXN_CAPABLE_FAIL_SQLSTATE` (with optional `_FAIL_MESSAGE`)
-  returns a failure and `MOCK_SIDECAR_TXN_CAPABLE_MALFORMED=<text|missing|out-of-range>`
-  returns a malformed success reply.
-- `MOCK_SIDECAR_TRANSACTIONS=1` enables transaction mode (ADR 0036) when the
-  host also advertised `HelloRequest.supports_transactions`: the hello reply
-  sets `supports_transactions`, `SQL_TXN_CAPABLE` defaults to 1
-  (`SQL_TC_DML`), `SQL_AUTOCOMMIT_OFF` is accepted and stored, a successful
-  execute/exec-direct in manual-commit mode opens a transaction, `end_tran`
-  commit/rollback clears it, and `disconnect` with an incomplete transaction
-  answers `25000` while keeping the connection and its attribute store.
-  `MOCK_SIDECAR_MODE=end-tran-fail` with `MOCK_SIDECAR_SQLSTATE`/`MESSAGE`
-  rejects `end_tran`; `MOCK_SIDECAR_END_TRAN_NO_DATA=1` answers `NO_DATA`;
-  `MOCK_SIDECAR_END_TRAN_UNEXPECTED=1` answers a non-operation reply;
-  `hang-end-tran` and `cancel-end-tran` use the generic hold modes.
-- `MOCK_SIDECAR_SQLSTATE` and `MOCK_SIDECAR_MESSAGE` override the failure
-  record for connect, execute, exec-direct, prepare, and `end-tran-fail`.
-- `MOCK_SIDECAR_REPORT=<file>` appends one line per received request, the
-  connection strings, and the prepare and free-statement traffic.
-- `MOCK_SIDECAR_PIDFILE=<file>` writes the process id at startup.
-
-Use the mock to learn which host paths exist; use the samples as the shape for
-a real server. The harness library API is documented in
-https://github.com/flex-connect/flex-odbc/blob/main/test-harness/README.md.
+The mock sidecar (`flex-odbc-mock-sidecar.exe`) is the SDK conformance fixture,
+not a starting point; the samples are the shape for a real server.
 
 # 12. A tour of the Rust, C#, and Java samples
 
@@ -1689,73 +1365,44 @@ entry point -> server -> router -> backend -> model
                               +-> view ---+-> data
 ```
 
-- `model` is the protobuf-free domain: fixture entities, result metadata,
-  typed row values, cursor and page policy, and normalized-query dispatch.
-- `data` loads and validates the CSV fixtures from `FLEX_ODBC_SAMPLE_DATA`.
-- `view` projects the model onto `Result`, `Page`, `Row`, and `Cell` and builds
-  response envelopes.
-- `backend` is the implementer surface. It owns connection and cursor state
-  and returns `OperationResponse`, `GetInfoResponse`, or
-  `DescribeParamResponse`.
+- `model` is the protobuf-free domain; `data` loads CSV fixtures from
+  `FLEX_ODBC_SAMPLE_DATA`; `view` projects the model onto `Result`, `Page`,
+  `Row`, and `Cell`; `backend` owns connection and cursor state and returns
+  `OperationResponse`, `GetInfoResponse`, or `DescribeParamResponse`.
 - `router` routes each envelope to a capability backend. The Rust sample uses
   the `flex-odbc-server` `Router`; the C# and Java samples keep their own
-  `RequestRouter` (stage 2 is unchanged).
+  `RequestRouter`.
 - `server` owns the TLS listener, per-channel session, authentication, cancel
   interception, the message bound, and the idle close.
 
 The Rust sample is the reference implementation:
+`samples/rust-sample/src/backend/mod.rs` builds a `Router` from one
+`Shared<CsvBackend>` with `RouterBuilder` and the sample's `Capabilities`;
+`CsvBackend` implements `EnvironmentBackend`, `ConnectionBackend`,
+`StatementBackend`, `CatalogBackend`, `AttributeBackend`, `InfoBackend`,
+`AuthRefreshBackend`, `AuthConfigBackend`, `TypeInfoBackend`, `SetPosBackend`,
+and `BulkBackend` (it does not implement `EnumerationBackend` or
+`EndTranBackend`).
+`samples/rust-sample/src/grpc.rs` implements `SessionFactory` with
+`type Session = Router` (or uses `RouterSessionFactory`) on top of the
+`flex-odbc-server` SDK.
 
-- `samples/rust-sample/src/backend/mod.rs` builds a `Router` from one
-  `Shared<CsvBackend>` with `RouterBuilder` and the sample's `Capabilities`;
-  `CsvBackend` implements `EnvironmentBackend`, `ConnectionBackend`,
-  `StatementBackend`, `CatalogBackend`, `AttributeBackend`, `InfoBackend`,
-  `AuthRefreshBackend`, `AuthConfigBackend`, and `TypeInfoBackend` (it does not
-  implement `SetPosBackend`, `EnumerationBackend`, or `EndTranBackend`).
-- `samples/rust-sample/src/grpc.rs` implements `SessionFactory` with
-  `type Session = Router` (or uses `RouterSessionFactory`) on top of the
-  `flex-odbc-server` SDK; `src/view/` builds responses. `RequestRouter` and the
-  old `Backend` trait are gone.
-
-The `flex-odbc-server` surface is `ServerConfig` (bind address, `TlsIdentity`,
-optional `AuthToken`, idle timeout, `connected_idle_timeout`, `call_timeout`,
-`max_connections`, `max_concurrent_streams`,
-`concurrency_limit_per_connection`, and the TCP/HTTP2 keepalive settings),
-`TlsIdentity` (certificate chain, unencrypted key, optional client CA),
-`AuthToken`, `SessionFactory`, `SessionHandler`, `Router`, `RouterBuilder`,
-`Capabilities`, `Shared<B>`, `RouterError`, `RouterSessionFactory`, the
-capability traits, `SessionReply`, the cloneable `CancelToken`, `bind`,
-`BoundServer`, and `serve_blocking`.
-`SessionHandler::call(request, token)` is the single required method:
-`Router` implements it by matching every `request::Body` variant exhaustively
-and delegating to the registered capability trait on the backend; the Router
-owns envelope decisions (protocol version, absent-body, `HYC00` shapes, hello
-derivation, direct cancel refusal, attribute scope validation) and calls
-`free_env` on `close`. `RouterBuilder::build` returns
+The `flex-odbc-server` surface is `ServerConfig`, `TlsIdentity`, `AuthToken`,
+`AuthorizationPolicy`, `RequestContext`, `Decision`, `AuthMethod`,
+`SessionFactory`, `SessionHandler`, `Router`, `RouterBuilder`, `Capabilities`,
+`Shared<B>`, `RouterError`, `RouterSessionFactory`, the capability traits,
+`SessionReply`, the cloneable `CancelToken`, `bind`, `BoundServer`, and
+`serve_blocking`. `SessionHandler::call(request, token)` is the single required
+method: `Router` implements it by matching every `request::Body` variant
+exhaustively and delegating to the registered capability trait on the backend;
+the Router owns envelope decisions (protocol version, absent-body, `HYC00`
+shapes, hello derivation, direct cancel refusal, attribute scope validation)
+and calls `free_env` on `close`. `RouterBuilder::build` returns
 `Result<Router, RouterError>` and `MissingCapability` names the first absent
 required slot. A handler that scans rows clones the token into its work and
 checks `CancelToken::is_cancelled` between rows so a statement cancel stops it.
 `SessionReply.close` marks the reply to a `free_env`; the SDK then runs
 `SessionHandler::close` exactly once.
-
-Tonic 0.14 build facts: codegen is split into `tonic-prost` and
-`tonic-prost-build` (`tonic-build` has no `configure()` hook); the TLS features
-are `tls-ring` or `tls-aws-lc`, not a plain `tls`.
-
-The C# sample uses Kestrel and ASP.NET Core gRPC; `Backend/ISidecarBackend.cs`
-is the implementer surface and `Server/Grpc*.cs` is the server. It is the
-reduced CSV starter (ADR 0015): it keeps the full `Backend` surface but answers
-only the `customer_types` and `longvarchar_20kb` queries, and it declares the catalog, attribute,
-execute, and `set_pos` gaps rather than implementing them (`HYC00`), with the
-retained `prepare`/`describe_param` marker probe. The Java
-sample uses Netty; `backend/SidecarBackend.java` is the implementer surface and
-`server/Grpc*.java` is the server. Both keep the same model/data/view/backend/
-controller/server split as before; the capability-trait migration for C# and
-Java is stage 2 and is unchanged in this stage.
-
-Enumeration adoption follows the same split: the Java sample advertises
-`supports_enumeration` and serves `SCHEMAS` from H2's database metadata, while
-both CSV starters omit the bit and refuse an unexpected probe with `HYC00`
-(§5, ADR 0019).
 
 The Rust SDK capability surface, grouped by trait and in the order the host
 uses it:
@@ -1773,6 +1420,7 @@ uses it:
   `set_connection_attribute`, `get_connection_attribute`
 - `InfoBackend`: `get_info`
 - `SetPosBackend`: `set_pos` (capability-gated)
+- `BulkBackend`: `bulk` (capability-gated)
 - `AuthRefreshBackend`: `refresh_auth`
 - `EnumerationBackend`: `enumerate` (capability-gated)
 - `AuthConfigBackend`: `auth_config`
@@ -1780,43 +1428,31 @@ uses it:
 - `EndTranBackend`: `end_tran` (capability-gated)
 
 `EnvironmentBackend`, `ConnectionBackend`, and `StatementBackend` are required
-`RouterBuilder` slots; the other nine are optional. An absent optional backend
+`RouterBuilder` slots; the other ten are optional. An absent optional backend
 clears its hello capability bit and answers `HYC00` for its operations unless
 otherwise noted (enumeration answers the default `EnumerateResponse`). Scanning
 methods take `&CancelToken`.
 
-To add a backend:
+The C# sample uses Kestrel and ASP.NET Core gRPC; `Backend/ISidecarBackend.cs`
+is the implementer surface and `Server/Grpc*.cs` is the server. It is the
+reduced CSV starter (ADR 0015): it answers only the `customer_types` and
+`longvarchar_20kb` queries and declares the catalog, attribute, execute, and
+`set_pos` gaps (`HYC00`). The Java sample uses Netty;
+`backend/SidecarBackend.java` is the implementer surface and
+`server/Grpc*.java` is the server; it advertises `supports_enumeration` and
+serves `SCHEMAS` from H2's database metadata. Both keep the
+model/data/view/backend/controller/server split.
 
-1. Implement the capability traits in your language. Return an explicit
-   `OperationStatus` with a consistent `success` and a useful `sql_state` and
-   `error_message` for each failure. In Rust, implement the traits on your
-   backend, share it as `Shared<B>` across the slots, and fill `RouterBuilder`
-   slots; register only the optional capabilities you support so the hello
-   advertisement is truthful.
-2. Own one connection map and one statement map per session. `alloc_connect`
-   must return a unique nonzero `connection_id`; statement ids are chosen by
-   the host and passed back on every statement request. Implement
-   `connected_count` for the idle policy.
-3. Load per-channel state in the session factory's `create`, and release it in
-   `close` exactly once. In Rust return the `Router` from the `SessionFactory`
-   (or wrap a constructor in `RouterSessionFactory`); `Router::close` calls
-   `EnvironmentBackend::free_env`, which must be idempotent. Do not share a
-   connection or cursor across channels.
-4. Keep the existing model, data, and view layers; replace only the backend
-   capability implementations and the server's session wiring.
-5. Add the new server command to the harness with `--sidecar`, then run
-   `--queries` and `--replay`. A backend that returns valid typed cells and
-   correct paging passes the same golden suite as the samples.
-
-The implementer-facing guide for the server SDK itself is
-https://github.com/flex-connect/flex-odbc/blob/main/crates/flex-odbc-server/src/lib.rs;
-the SDK's `bind`, `BoundServer`, and `serve_blocking` functions are the entry
-points for a Rust server.
+The implementer-facing guide for the server SDK is
+`crates/flex-odbc-server/src/lib.rs`; `bind`, `BoundServer`, and
+`serve_blocking` are the entry points for a Rust server.
 
 # 13. Implementer checklist
 
 - Echo `protocol_version = 1` and the exact `request_id`; send one reply per
   call and a matching `oneof` body.
+- Own one connection map and one statement map per session, and implement
+  `connected_count` for the idle policy.
 - Advertise only implemented capabilities. A false capability is safe; a false
   `supports_auth_material` makes Basic (`UID`/`PWD`), bearer, API-key, OAuth2,
   integrated, and certificate families `IM001` (a UID-only or anonymous
@@ -1854,12 +1490,10 @@ points for a Rust server.
   plaintext mode; require a client CA or a token. Read every certificate in the
   `--tls-cert` PEM (leaf first) and present its intermediates so the client
   needs only the root in its trust store; the Rust SDK, C#, and Java samples
-  all do this. A server may instead accept a bare `--launch-material-stdin`
-  and read the same certificate chain, private key, and token from its
-  inherited stdin before binding; the payload framing, the 1 MiB cap, the
-  token legality, and the leaf key match are in section 10. A launch-mode host
-  presents the minted token and no client certificate, so a launched child
-  must accept that token; a server that also requires a client CA rejects it.
+  all do this. A server may instead accept `--launch-material-stdin` (section
+  10). A launch-mode host presents the minted token and no client certificate,
+  so a launched child must accept that token; a server that also requires a
+  client CA rejects it.
 - Decide each governed request after authentication through the server SDK's
   authorization hook (section 5a). Deny with `42000` in the ordinary reply
   shape, keep lifecycle, teardown, and cancel exempt, and audit the decision

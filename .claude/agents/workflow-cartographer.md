@@ -21,6 +21,7 @@ Scope and method:
 - Read the human-facing contract: `docs/developer/ai-assisted-development.md` (roles §3,
   boundaries and permissions §4.1, stage ladder, queue memory §6, failure
   handling §9, invariants §10), `docs/developer/queue-lanes.md`,
+  `docs/developer/queue-triage.md`, `docs/developer/queue-commands.md`,
   `docs/developer/queue-progress.md`, `CLAUDE.md`, and `.claude/commands/queue.md`.
 - Read the role contracts: `.claude/agents/task-architect.md`,
   `.claude/agents/task-tester.md`, `.claude/agents/task-coder.md`,

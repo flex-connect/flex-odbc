@@ -9,7 +9,7 @@ run-name: "CodeQL · ${{ github.event.pull_request.number && format('#{0}', gith
 # autobuild Rust, and rust-analyzer extraction needs no cargo build), and
 # actions analysis is buildless with no build-mode input. C# and Java are
 # intentionally not analyzed, and GitHub Code Quality stays off; see
-# docs/developer/static-analysis.md for the coverage decision. The Rust job is
+# docs/developer/security-review.md for the coverage decision. The Rust job is
 # scoped by .github/codeql/codeql-config.yml to shipped and core code, including
 # the dev-bundle binaries (test-harness/src and tools/dm-proxy); the
 # paths-ignore lists below mirror that scope so a change that touches only

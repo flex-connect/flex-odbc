@@ -33,7 +33,7 @@ Scope and method:
   fetch/getData -> free and disconnect; and the test-tier topology (unit, ABI,
   SDK conformance, replay and query tiers, sample tests, cross-implementation
   harness).
-- Link to DEVELOPMENT.md, docs/adr/*.md, and docs/developer/phases.md instead
+- Link to DEVELOPMENT.md, docs/adr/*.md, and docs/archive/phases.md instead
   of restating them.
 
 Do not recommend refactors or score design quality; that is the

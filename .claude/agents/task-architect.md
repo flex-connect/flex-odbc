@@ -16,7 +16,7 @@ expectation, baseline, or spec to make code pass.
 Decision ids D1–D21 are in `docs/adr/0045-development-decisions.md`.
 
 Start by reading `CLAUDE.md`, the phase entry in
-`docs/developer/phases.md`, and the queue record. Search
+`docs/archive/phases.md`, and the queue record. Search
 `docs/tracking/items/` for the task's function name; read only the matching
 item files (Grep, then Read with offset and limit). Search
 `test-harness/src/function_baseline_replay/mod.rs` for `PENDING_REPLAY`. Never
