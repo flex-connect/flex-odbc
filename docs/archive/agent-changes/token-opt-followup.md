@@ -56,12 +56,54 @@
    right comparison basis given the Pareto/DeepInfra provider mix? Does the
    192K vs 160K compaction recommendation change when peak/fallback prices are
    included?
+   Answer (2027-01-01): Not exactly, but close in shape. Since Dec 26 the
+   DeepSeek prompt share is Pareto 82.3%, Morph 10.8%, Cohere 4.8%, DeepInfra
+   2.1% (OpenRouter activity, UTC). The old $0.075/$0.0015/$0.30 basis matches
+   Pareto's old off-peak price. Pareto, DeepInfra, and Cohere billed at list
+   price; Morph billed about 37% of its list price. Pareto's current prices
+   ($0.0549 uncached, $0.001098 cached, $0.2196 completion per M) keep the
+   same ratios as the old basis, so 256K stays cheapest. 192K and 160K still
+   cost more. Peak prices scale all three parts, and fallback providers are a
+   small share, so the 192K vs 160K answer does not change. WFL101 kept
+   256000 (PR #1230).
 2. Large-prompt misses: 469 misses (31.6M uncached) are 32% of uncached input;
    87 provider switches, 123 after-compaction, 303 other. What explains the
    303 "other" misses, and what is the cheapest way to cut them?
+   Answer (2027-01-01): Redone from Claude Code transcripts, grouped by
+   session and agent. Dec 26-Jan 1: 599 large-prompt misses, 46.8M uncached,
+   25.6% of uncached input. Split: other 239 (20.1M), idle gap > 5 min 150
+   (17.7M), after compaction/drop 140 (4.6M), first request in track 51
+   (1.9M), provider switch 19 (2.6M). Dec 18-24 for comparison: 1,410 misses,
+   82.2M; other 821, gap 84, after compaction 351, provider switch 89, first
+   65.
+   The "other" misses after Dec 26 are mostly one-turn drops to the static
+   prefix: 96 main-agent misses (10.3M) kept only ~14K or ~20K cached tokens,
+   and the next request hit again. Likely cause: a mid-session change in the
+   system prompt, tool list, or context (inferred). Full misses (cached < 3K):
+   75, about 7.1M. Subagent starts: about 60, about 1.5M, down from about
+   480 before. Idle gaps over 5 min are now the second largest bucket
+   (median gap 22 min); the 5-minute prompt cache expires while the session
+   waits.
+   Cheapest fix: cut idle gaps over 5 minutes (runner waits for CI; avoid
+   long pauses), then keep the prompt prefix stable within a session. Up to
+   about 3% of spend (inferred). Provider-switch misses are already small.
 3. Provider burst: is the 14:00 Pareto-to-DeepInfra burst rate limiting, or a
    preset/routing setting that keeps a session on one provider without losing
    fallback safety?
+   Answer (2027-01-01): After the Dec 26 change (order removed, sort: price),
+   provider switches inside a session dropped. Dec 18-24: 195 switches in 568
+   sessions, 2.11 per 1,000 request pairs. Dec 26-Jan 1: 27 switches in 541
+   sessions, 0.45 per 1,000 pairs. Before, most switches were Pareto <->
+   DeepInfra; after, mostly Pareto <-> Cohere or Morph. This fits sticky
+   routing working again (inferred; other changes landed at the same time).
+   On the 429s: the Dec 24 generation details show 46 Pareto responses with
+   status 429, each followed by DeepInfra 200 in the same request. Those were
+   provider rate limits handled by fallback. Credit and key limits look
+   different: "API Error: 402 This request requires more credits" and
+   "API Error: 403 Key limit exceeded", and they stop the request. So the
+   data can tell them apart when provider_responses is recorded. For Dec 24
+   the 429s were not credit-limit errors. There is no per-request status
+   data after Dec 26.
 4. Reasoning: 57% of completion (12.31M; the `triage` label 86.8% thinking,
    `architect` 63.8%). The `triage` label runs `--agent task-architect`
    (sonnet), not the `task-triage` subagent, so the 86.8% is the architect's
@@ -84,8 +126,32 @@
 9. Per-subagent usage: `claude -p` result JSON logs main-agent `usage` and
    per-model `modelUsage`; is `modelUsage` enough to split architect vs
    subagent, or does the runner need the subagent's own log lines?
+   Answer (2027-01-01): modelUsage is not enough for a role split. It splits
+   by preset. deepseek-quick is mostly task-coder, task-tester, and
+   task-pr-watcher. deepseek-standard mixes the main agent (architect) with
+   task-reviewer. Dec 28-31 transcript share of prompt tokens: main agent
+   69.1%, coder 14.4%, reviewer 8.5%, tester 5.3%, others under 3%. For a
+   true role split, read the subagent transcripts (each .meta.json has
+   agentType), or have the runner log per-subagent usage.
+   usage total counts only the main agent: 1,064M prompt tokens vs 3,298M in
+   usage-model for Dec 28-31. Use usage-model for reports.
 10. Priorities: the goals conflict (60% volume cut vs >=95% hit vs <64K
     context). What is the priority order and the best sequence of changes?
+   Answer (2027-01-01): Priority order: (1) cost, with cache hit >= 95%;
+   (2) prompt volume, by fewer turns and less repeated work, not by more
+   compaction; (3) context under 64K last. Keep 256K.
+   Next changes (savings inferred):
+   1. Lane-only permissions and runner-created branches: 16.5% of shell
+      calls were refused. Saves 1-3 min per task.
+   2. One owner for the full gate, reuse by content, runner runs long gates.
+      Saves 3-5 min per task.
+   3. Runner does bookkeeping; short path for maintenance tasks. The main
+      agent is ~69% of prompt tokens. Saves 15-30% of tokens.
+   4. Scripted triage for known guard errors; runner calls pr-state.ps1
+      instead of follow-up agents. Saves 3-5% of tokens.
+   5. Cut idle gaps over 5 minutes and keep the prompt prefix stable. Up to
+      about 3% of spend.
+   Also fix usage totals (use usage-model) so later measurements are honest.
 
 ## Remaining operator-applied drafts
 
