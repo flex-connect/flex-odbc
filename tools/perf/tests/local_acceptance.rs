@@ -14,10 +14,25 @@ use flex_odbc_perf::{Fixture, PHASES};
 use serde_json::Value;
 
 fn run(args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_flex-odbc-perf"))
+    run_with_env(args, &[("FLEX_ODBC_PERF_NO_WARMUP", Some("1"))])
+}
+
+fn run_with_env(args: &[&str], env: &[(&str, Option<&str>)]) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_flex-odbc-perf"));
+    command
         .args(args)
-        .output()
-        .expect("the benchmark binary runs")
+        .env("FLEX_ODBC_PERF_RETRY_COOLDOWN_MS", "0");
+    for (key, value) in env {
+        match value {
+            Some(value) => {
+                command.env(key, value);
+            }
+            None => {
+                command.env_remove(key);
+            }
+        }
+    }
+    command.output().expect("the benchmark binary runs")
 }
 
 fn fetch(statement: SQLHSTMT) -> i16 {
@@ -154,8 +169,12 @@ fn local_report_covers_phases() {
     }
 
     // A matching tag with a loose baseline does not regress even when enforced.
+    // The comparison runs use one iteration and no warm-up, so the baseline
+    // tag matches those runs.
     let mut matching = report.clone();
     matching["tolerance_percent"] = Value::from(50.0);
+    matching["machine_tag"]["iterations"] = Value::from(1);
+    matching["machine_tag"]["warmup"] = Value::from(0);
     for phase in matching["phases"]
         .as_array_mut()
         .expect("a phase array")
@@ -169,9 +188,9 @@ fn local_report_covers_phases() {
     let output = run(&[
         "--local",
         "--iterations",
-        "3",
-        "--warmup",
         "1",
+        "--warmup",
+        "0",
         "--out",
         matching_out.to_str().expect("a UTF-8 path"),
         "--compare",
@@ -189,6 +208,8 @@ fn local_report_covers_phases() {
     // on a runner whose measured p95s are all below the floor.
     let mut regression = report;
     regression["tolerance_percent"] = Value::from(-1000.0);
+    regression["machine_tag"]["iterations"] = Value::from(1);
+    regression["machine_tag"]["warmup"] = Value::from(0);
     for phase in regression["phases"]
         .as_array_mut()
         .expect("a phase array")
@@ -202,9 +223,9 @@ fn local_report_covers_phases() {
     let output = run(&[
         "--local",
         "--iterations",
-        "3",
-        "--warmup",
         "1",
+        "--warmup",
+        "0",
         "--out",
         regression_out.to_str().expect("a UTF-8 path"),
         "--compare",
@@ -226,9 +247,9 @@ fn local_report_covers_phases() {
     let output = run(&[
         "--local",
         "--iterations",
-        "3",
-        "--warmup",
         "1",
+        "--warmup",
+        "0",
         "--out",
         mismatch_out.to_str().expect("a UTF-8 path"),
         "--compare",
@@ -594,15 +615,18 @@ fn missing_phase_exits_1() {
 fn out_written_once_with_warmup() {
     let directory = tempfile::tempdir().expect("a temp directory");
     let out = directory.path().join("once.json");
-    let output = run(&[
-        "--local",
-        "--iterations",
-        "1",
-        "--warmup",
-        "0",
-        "--out",
-        out.to_str().expect("a UTF-8 path"),
-    ]);
+    let output = run_with_env(
+        &[
+            "--local",
+            "--iterations",
+            "1",
+            "--warmup",
+            "0",
+            "--out",
+            out.to_str().expect("a UTF-8 path"),
+        ],
+        &[("FLEX_ODBC_PERF_NO_WARMUP", None)],
+    );
     assert_eq!(
         output.status.code(),
         Some(0),

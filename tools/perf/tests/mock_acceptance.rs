@@ -54,13 +54,20 @@ const PHASES: [&str; 28] = [
     "mock.lob.getdata.call",
 ];
 
+// Every mock test passes `--skip-lob` unless it asserts the LOB phases; only
+// `convert_phase_sample_counts` keeps them, so the 120 MB LOB workload runs
+// once in the suite instead of once per test.
 fn run(args: &[&str]) -> Output {
     run_with_env(args, &[])
 }
 
 fn run_with_env(args: &[&str], env: &[(&str, Option<&str>)]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_flex-odbc-perf"));
-    command.args(args).env_remove("MOCK_SIDECAR_MODE");
+    command
+        .args(args)
+        .env_remove("MOCK_SIDECAR_MODE")
+        .env("FLEX_ODBC_PERF_NO_WARMUP", "1")
+        .env("FLEX_ODBC_PERF_RETRY_COOLDOWN_MS", "0");
     for (key, value) in env {
         match value {
             Some(value) => {
@@ -118,6 +125,7 @@ fn run_mock_scan(directory: &Path, iterations: &str, environments: &str) -> Valu
         "250",
         "--environments",
         environments,
+        "--skip-lob",
         "--out",
         out.to_str().expect("a UTF-8 path"),
     ]);
@@ -596,6 +604,10 @@ fn alloc_statement(transport: &dyn Transport, dbc: SQLHANDLE) -> SQLHANDLE {
 
 #[test]
 fn convert_phase_sample_counts() {
+    // This is the only mock acceptance test that runs the LOB phases (600 rows
+    // x 200,000 bytes = 120 MB per run), so it deliberately omits `--skip-lob`
+    // to keep the two `mock.lob.*` phase names and sample counts covered.
+    // Every other mock test passes `--skip-lob` because it does not assert LOB.
     let directory = tempfile::tempdir().expect("a temp directory");
     let out = directory.path().join("convert.json");
     let output = run(&[
@@ -603,9 +615,9 @@ fn convert_phase_sample_counts() {
         "mock",
         "--library",
         "--iterations",
-        "3",
-        "--warmup",
         "1",
+        "--warmup",
+        "0",
         "--scan-rows",
         "250",
         "--environments",
@@ -624,7 +636,7 @@ fn convert_phase_sample_counts() {
     assert_eq!(phase_names(&report), PHASES, "28 phases in order");
     for name in ["mock.convert.query", "mock.convert.page"] {
         let entry = phase(&report, name);
-        assert_eq!(entry["samples"].as_u64(), Some(3), "{name}");
+        assert_eq!(entry["samples"].as_u64(), Some(1), "{name}");
         assert_metrics(entry);
     }
     for (name, expected) in [
@@ -734,7 +746,7 @@ fn convert_rows_and_bindcol_parity() {
 #[test]
 fn scan_phase_sample_counts() {
     let directory = tempfile::tempdir().expect("a temp directory");
-    let report = run_mock_scan(directory.path(), "2", "2");
+    let report = run_mock_scan(directory.path(), "1", "2");
 
     assert_eq!(phase(&report, "mock.scan.getdata.call")["samples"], 2000);
     assert_eq!(phase(&report, "mock.scan.bindcol.call")["samples"], 250);
@@ -774,18 +786,19 @@ fn steady_phase_sample_counts() {
             "mock",
             "--library",
             "--iterations",
-            "3",
-            "--warmup",
             "1",
+            "--warmup",
+            "0",
             "--scan-rows",
-            "250",
+            "100",
             "--environments",
             "2",
+            "--skip-lob",
         ],
     );
     for name in ["mock.getdata.small.steady", "mock.bindcol.small.steady"] {
         let entry = phase(&report, name);
-        assert_eq!(entry["samples"].as_u64(), Some(3), "{name}");
+        assert_eq!(entry["samples"].as_u64(), Some(1), "{name}");
         assert_metrics(entry);
     }
 
@@ -806,6 +819,7 @@ fn steady_phase_sample_counts() {
                 scan_rows,
                 "--environments",
                 "1",
+                "--skip-lob",
             ],
         );
         for name in ["mock.getdata.small.steady", "mock.bindcol.small.steady"] {
@@ -829,18 +843,19 @@ fn block_phase_sample_counts() {
             "mock",
             "--library",
             "--iterations",
-            "3",
-            "--warmup",
             "1",
+            "--warmup",
+            "0",
             "--scan-rows",
-            "250",
+            "100",
             "--environments",
             "2",
+            "--skip-lob",
         ],
     );
     for name in ["mock.block.fetch", "mock.block.fetch_scroll"] {
         let entry = phase(&report, name);
-        assert_eq!(entry["samples"].as_u64(), Some(3), "{name}");
+        assert_eq!(entry["samples"].as_u64(), Some(1), "{name}");
         assert_metrics(entry);
     }
 
@@ -852,13 +867,14 @@ fn block_phase_sample_counts() {
             "mock",
             "--library",
             "--iterations",
-            "2",
+            "1",
             "--warmup",
             "0",
             "--scan-rows",
             "95",
             "--environments",
             "1",
+            "--skip-lob",
         ],
     );
 }
@@ -874,13 +890,14 @@ fn p9_phase_sample_counts() {
             "mock",
             "--library",
             "--iterations",
-            "3",
-            "--warmup",
             "1",
+            "--warmup",
+            "0",
             "--scan-rows",
-            "250",
+            "100",
             "--environments",
             "2",
+            "--skip-lob",
         ],
     );
     for name in [
@@ -889,7 +906,7 @@ fn p9_phase_sample_counts() {
         "mock.columns200.fetch",
     ] {
         let entry = phase(&report, name);
-        assert_eq!(entry["samples"].as_u64(), Some(3), "{name}");
+        assert_eq!(entry["samples"].as_u64(), Some(1), "{name}");
         assert_metrics(entry);
     }
 }
@@ -981,22 +998,22 @@ fn skip_lob_omits_the_lob_phases() {
 fn parallel_environments() {
     let directory = tempfile::tempdir().expect("a temp directory");
     let path = directory.path().to_path_buf();
-    let report = run_mock_scan(&path, "2", "2");
+    let report = run_mock_scan(&path, "1", "2");
     let parallel = phase(&report, "mock.env.parallel");
-    assert_eq!(parallel["samples"], 2);
+    assert_eq!(parallel["samples"], 1);
     assert_metrics(parallel);
     let calibrate = phase(&report, "mock.calibrate.cpu");
-    assert_eq!(calibrate["samples"], 2);
+    assert_eq!(calibrate["samples"], 1);
     assert_metrics(calibrate);
 
     // A single environment also succeeds.
-    let _ = run_mock_scan(&path, "2", "1");
+    let _ = run_mock_scan(&path, "1", "1");
 }
 
 #[test]
 fn wide_phases_succeed() {
     let directory = tempfile::tempdir().expect("a temp directory");
-    let report = run_mock_scan(directory.path(), "2", "2");
+    let report = run_mock_scan(directory.path(), "1", "2");
     for name in ["mock.wide.exec_direct", "mock.wide.info"] {
         let entry = phase(&report, name);
         assert!(entry["samples"].as_u64().unwrap_or(0) > 0, "{name}");
@@ -1008,21 +1025,25 @@ fn wide_phases_succeed() {
 fn mock_report_covers_phases() {
     let directory = tempfile::tempdir().expect("a temp directory");
     let out = directory.path().join("mock.json");
-    let output = run(&[
-        "--target",
-        "mock",
-        "--library",
-        "--iterations",
-        "3",
-        "--warmup",
-        "1",
-        "--scan-rows",
-        "250",
-        "--environments",
-        "2",
-        "--out",
-        out.to_str().expect("a UTF-8 path"),
-    ]);
+    let output = run_with_env(
+        &[
+            "--target",
+            "mock",
+            "--library",
+            "--iterations",
+            "3",
+            "--warmup",
+            "1",
+            "--scan-rows",
+            "250",
+            "--environments",
+            "2",
+            "--skip-lob",
+            "--out",
+            out.to_str().expect("a UTF-8 path"),
+        ],
+        &[("FLEX_ODBC_PERF_NO_WARMUP", None)],
+    );
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -1056,7 +1077,11 @@ fn mock_report_covers_phases() {
     );
     assert!(report["machine_tag"].get("dll_sha256").is_none());
     assert!(report["machine_tag"].get("jar_sha256").is_none());
-    assert_eq!(phase_names(&report), PHASES, "phase order");
+    assert_eq!(
+        phase_names(&report),
+        PHASES[..26],
+        "26 non-LOB phases in order"
+    );
 
     // The warm-up child's stdout report is discarded and it never writes the
     // `--out` file, so the directory holds exactly the recorded report.
@@ -1072,17 +1097,15 @@ fn mock_report_covers_phases() {
         .collect();
     assert_eq!(entries, ["mock.json"], "exactly one report file is written");
 
-    // The scan and LOB phases have their own sample counts; every other phase
+    // The scan phases have their own sample counts; every other non-LOB phase
     // runs once per iteration.
     let fixed_count = [
         "mock.scan.getdata.call",
         "mock.scan.getdata.page100",
         "mock.scan.bindcol.call",
         "mock.scan.bindcol.page100",
-        "mock.lob.getdata.page",
-        "mock.lob.getdata.call",
     ];
-    for name in PHASES {
+    for &name in &PHASES[..26] {
         let entry = phase(&report, name);
         if !fixed_count.contains(&name) {
             assert_eq!(entry["samples"].as_u64(), Some(3), "{name}");
@@ -1100,13 +1123,14 @@ fn mock_report_carries_workload_and_identity_keys() {
         "mock",
         "--library",
         "--iterations",
-        "2",
-        "--warmup",
         "1",
+        "--warmup",
+        "0",
         "--scan-rows",
-        "250",
+        "100",
         "--environments",
         "2",
+        "--skip-lob",
         "--out",
         out.to_str().expect("a UTF-8 path"),
     ];
@@ -1119,7 +1143,7 @@ fn mock_report_carries_workload_and_identity_keys() {
     );
     assert!(output.stdout.is_empty(), "--out keeps stdout empty");
     let report = read_report(&out);
-    assert_eq!(report["scan_rows"].as_u64(), Some(250));
+    assert_eq!(report["scan_rows"].as_u64(), Some(100));
     assert_eq!(report["environments"].as_u64(), Some(2));
     assert_eq!(report["mock_mode"], "ok");
     let tag = &report["machine_tag"];
@@ -1129,9 +1153,9 @@ fn mock_report_carries_workload_and_identity_keys() {
             .is_some_and(|commit| !commit.is_empty())
     );
     for (key, expected) in [
-        ("iterations", 2u64),
-        ("warmup", 1),
-        ("scan_rows", 250),
+        ("iterations", 1u64),
+        ("warmup", 0),
+        ("scan_rows", 100),
         ("environments", 2),
     ] {
         assert_eq!(tag[key].as_u64(), Some(expected), "tag {key}");
@@ -1147,13 +1171,14 @@ fn mock_report_carries_workload_and_identity_keys() {
         "mock",
         "--library",
         "--iterations",
-        "2",
-        "--warmup",
         "1",
+        "--warmup",
+        "0",
         "--scan-rows",
-        "250",
+        "100",
         "--environments",
         "2",
+        "--skip-lob",
         "--out",
         bench_out.to_str().expect("a UTF-8 path"),
     ];
@@ -1182,7 +1207,7 @@ fn mock_scan_rows_mismatch_is_a_tag_mismatch() {
         "--warmup",
         "0",
         "--scan-rows",
-        "1000",
+        "200",
         "--environments",
         "1",
         "--skip-lob",
@@ -1206,7 +1231,7 @@ fn mock_scan_rows_mismatch_is_a_tag_mismatch() {
         "--warmup",
         "0",
         "--scan-rows",
-        "250",
+        "100",
         "--environments",
         "1",
         "--skip-lob",
@@ -1251,7 +1276,7 @@ fn mock_missing_phase_exits_1() {
         "--warmup",
         "0",
         "--scan-rows",
-        "250",
+        "100",
         "--environments",
         "1",
         "--skip-lob",
@@ -1349,7 +1374,7 @@ fn mock_retry_reruns_only_the_regressed_phase() {
         "--warmup",
         "0",
         "--scan-rows",
-        "250",
+        "100",
         "--environments",
         "1",
         "--skip-lob",
@@ -1517,6 +1542,7 @@ fn dll_transport_parity() {
         "250",
         "--environments",
         "1",
+        "--skip-lob",
         "--out",
         library_out.to_str().expect("a UTF-8 path"),
     ]);
@@ -1541,6 +1567,7 @@ fn dll_transport_parity() {
         "250",
         "--environments",
         "1",
+        "--skip-lob",
         "--out",
         dll_out.to_str().expect("a UTF-8 path"),
     ]);

@@ -51,7 +51,9 @@ where
         }
     };
     let is_child = is_warmup_child();
-    if warmup_needed(&parsed, is_child) {
+    if warmup_needed(&parsed, is_child)
+        && !warmup_suppressed(std::env::var(NO_WARMUP_ENV).ok().as_deref())
+    {
         let child_args = raw.get(1..).unwrap_or(&[]);
         if let Err(message) = run_warmup_child(child_args) {
             eprintln!("flex-odbc-perf: {message}");
@@ -88,9 +90,19 @@ where
     }
 }
 
+/// Test-only environment variable that suppresses the discarded warm-up child.
+const NO_WARMUP_ENV: &str = "FLEX_ODBC_PERF_NO_WARMUP";
+
 /// The environment variable marking a discarded warm-up child process.
 fn warmup_child_env() -> (&'static str, &'static str) {
     ("FLEX_ODBC_PERF_WARMUP_CHILD", "1")
+}
+
+/// Whether the test-only `FLEX_ODBC_PERF_NO_WARMUP` value suppresses the
+/// discarded warm-up child. Only `"1"` suppresses it; benchmark tests set it so
+/// they skip the extra process, and a recorded run leaves it unset.
+fn warmup_suppressed(value: Option<&str>) -> bool {
+    value == Some("1")
 }
 
 fn is_warmup_child() -> bool {
@@ -209,7 +221,7 @@ fn run_local(options: &Options) -> Result<u8, String> {
                 baseline,
                 &[],
                 |names| fixture.rerun(names, options.iterations, options.warmup),
-                std::thread::sleep,
+                |_| std::thread::sleep(retry::cooldown()),
                 retry::RETRY_BUDGET,
             )?;
             (phases, Some(comparison), retry)
@@ -483,6 +495,10 @@ mod tests {
             ])
         );
         assert_eq!(warmup_child_env(), ("FLEX_ODBC_PERF_WARMUP_CHILD", "1"));
+        assert!(!warmup_suppressed(None));
+        assert!(warmup_suppressed(Some("1")));
+        assert!(!warmup_suppressed(Some("0")));
+        assert!(!warmup_suppressed(Some("true")));
 
         let run = parse(&["--local"]).expect("a run parses");
         assert!(warmup_needed(&run, false));

@@ -2002,9 +2002,10 @@ mod tests {
         };
 
         // A date target fails every integer row; each failed row posts its
-        // `07006` error, then the `01S01` group marker.
-        let mut dates = [0u8; 600 * 6];
-        let mut indicators: [SQLLEN; 600] = [0; 600];
+        // `07006` error, then the `01S01` group marker. 513 rows produce 1,026
+        // records, just over the 1,024-record fetch cap.
+        let mut dates = [0u8; 513 * 6];
+        let mut indicators: [SQLLEN; 513] = [0; 513];
         // SAFETY: the bound arrays outlive the fetch and are sized for the
         // rowset.
         assert_eq!(
@@ -2026,7 +2027,7 @@ mod tests {
                 SQLSetStmtAttr(
                     handles::to_handle(stmt.get()),
                     SQL_ATTR_ROW_ARRAY_SIZE,
-                    600 as SQLPOINTER,
+                    513 as SQLPOINTER,
                     0,
                 )
             },
@@ -2036,7 +2037,7 @@ mod tests {
             install_result(
                 &statement,
                 result,
-                fetch_test_page(1..=600, false),
+                fetch_test_page(1..=513, false),
                 0,
                 CursorType::ForwardOnly,
             ),
@@ -2071,7 +2072,7 @@ mod tests {
         assert!(
             records
                 .iter()
-                .all(|record| (1..=600).contains(&record.row_number)),
+                .all(|record| (1..=513).contains(&record.row_number)),
             "every retained record carries a rowset element"
         );
         assert_eq!(
@@ -2079,7 +2080,7 @@ mod tests {
                 .iter()
                 .filter(|record| record.state_str() == "07006")
                 .count(),
-            600,
+            513,
             "every row's conversion error is retained"
         );
         assert_eq!(
@@ -2087,7 +2088,7 @@ mod tests {
                 .iter()
                 .filter(|record| record.state_str() == "01S01")
                 .count(),
-            MAX_FETCH_RECORDS - 600
+            MAX_FETCH_RECORDS - 513
         );
 
         free_connected_statement(env, dbc, stmt);

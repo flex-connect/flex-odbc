@@ -3976,7 +3976,7 @@ fn percentiles(samples: &[u128]) -> (u128, u128) {
 /// p50/p95 numbers are the measurement, and only structural facts are checked.
 #[test]
 fn p25_measures_blocking_pool_dispatch_cost() {
-    const ITERATIONS: usize = 2000;
+    const ITERATIONS: usize = 200;
     let metrics = Arc::new(Metrics::default());
     let slot = Arc::new(SessionSlot::new(Box::new(TestSession {
         id: 1,

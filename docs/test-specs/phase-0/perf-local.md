@@ -858,7 +858,11 @@ only the regressed phases before deciding the verdict (`tools/perf/src/retry.rs`
   regressed and `--enforce` exits 3.
 - Up to `MAX_RETRIES = 3` retry rounds per phase. Before each retry the tool
   sleeps a fixed `COOLDOWN = 1s` so transient runner load (a finishing
-  process, paging, an AV scan) can settle. The whole retry loop is capped at
+  process, paging, an AV scan) can settle. The test-only
+  `FLEX_ODBC_PERF_RETRY_COOLDOWN_MS` environment variable overrides the pause
+  with a non-negative integer millisecond count (unset, invalid, or negative
+  values keep `COOLDOWN`); benchmark tests set it to `0` so retry coverage does
+  not pay the pause, and a recorded run leaves it unset. The whole retry loop is capped at
   `RETRY_BUDGET = 120s`: no retry starts once the budget is exhausted, so a
   run with many regressed phases cannot turn a gate failure into a job timeout.
 - The calibrator is never re-run: `comparison.scale` and
@@ -876,7 +880,10 @@ only the regressed phases before deciding the verdict (`tools/perf/src/retry.rs`
 ## Warm-up process run
 
 Every benchmark run (`Parsed::Run`, for every target) performs one discarded
-warm-up process run before the recorded run:
+warm-up process run before the recorded run, unless the test-only
+`FLEX_ODBC_PERF_NO_WARMUP=1` environment variable suppresses it (only the exact
+value `"1"` suppresses it; benchmark tests set it so they skip the extra
+process, and a recorded run leaves it unset):
 
 - `lib.rs::run` spawns `current_exe()` once with the same command-line
   arguments minus `--out <path>`, `--compare <path>`, `--enforce`,
@@ -1097,22 +1104,24 @@ One end-to-end acceptance test (integration test spawning
 
 | Test | Assertion |
 | --- | --- |
-| `local_report_covers_phases` | `--local --iterations 3 --warmup 1 --out <temp>` exits 0; the file parses; `schema == 1`, `mode == "local"`, `iterations == 3`, `warmup == 1`, `scan_rows == 1000000`, `environments == 4`, `mock_mode == "none"`, `cargo_profile == "debug"` (the spawned binary is a test build); machine tag `os == "windows"`, `logical_cores >= 1`, `ram_bytes > 0`, `iterations == 3`, `warmup == 1`, `scan_rows == 1000000`, `environments == 4`, `mock_mode == "none"`, and a non-empty `commit` (the machine tag carries it; there is no top-level `commit`), with no `dll_sha256`/`jar_sha256`; `phases` names equal the 26 names in the phase table, in order; every phase has `samples == 3` and finite non-negative metrics; exactly one report file is written (the warm-up child does not create or overwrite one) |
+| `local_report_covers_phases` | `--local --iterations 3 --warmup 1 --out <temp>` exits 0; the file parses; `schema == 1`, `mode == "local"`, `iterations == 3`, `warmup == 1`, `scan_rows == 1000000`, `environments == 4`, `mock_mode == "none"`, `cargo_profile == "debug"` (the spawned binary is a test build); machine tag `os == "windows"`, `logical_cores >= 1`, `ram_bytes > 0`, `iterations == 3`, `warmup == 1`, `scan_rows == 1000000`, `environments == 4`, `mock_mode == "none"`, and a non-empty `commit` (the machine tag carries it; there is no top-level `commit`), with no `dll_sha256`/`jar_sha256`; `phases` names equal the 26 names in the phase table, in order; every phase has `samples == 3` and finite non-negative metrics; exactly one report file is written (the test sets `FLEX_ODBC_PERF_NO_WARMUP=1`; the warm-up child is covered by `out_written_once_with_warmup`) |
 | `local_fixture_sanity` | driving the same setup in-process: row 0 `SQLGetData(1, SQL_C_CHAR)` is `"Alice"`; row 1 `SQLGetData(6, SQL_C_SLONG)` is `SQL_SUCCESS` with indicator `SQL_NULL_DATA`; row 2 `SQLGetData(1, SQL_C_CHAR)` is `SQL_SUCCESS` with indicator 0; row 3 `char_parts` needs 43 calls as specified and reassembles 300 `x` bytes; `SQLGetTypeInfo(SQL_ALL_TYPES)` then seven fetches all succeed |
 | `report_carries_workload_and_identity_keys` | for `--local` and (in `perf-mock.md`) a mock run, the report carries `scan_rows`, `environments`, and `mock_mode` at top level (no top-level `commit`), and the machine tag carries `iterations`, `warmup`, `scan_rows`, `environments`, `mock_mode`, and `commit` with the same values as the run |
 | `identity_keys_mismatch_is_not_a_tag_mismatch` (renamed from `commit_and_cpu_mismatch_is_not_a_tag_mismatch`) | a baseline whose `machine_tag.commit` and `machine_tag.cpu` differ from the run's and whose `machine_tag.dll_sha256` and `machine_tag.jar_sha256` are absent from the run's tag still matches (`comparison.matched == true`, every phase compared), exits 0 with `--enforce`, and writes the report; all four identity keys are ignored in every comparison (value, presence, and absence), while a changed non-provenance key (e.g. `rustc`) is still a tag mismatch |
 | `missing_phase_exits_1` | a matched-tag baseline with one non-calibrator phase removed (and the reverse: a baseline phase absent from the run) makes the binary exit 1, write no report, and name the missing phase and side on stderr; it is never a gate verdict |
-| `out_written_once_with_warmup` | a `--local --out <temp>` run exits 0, writes exactly one report (the warm-up child's stdout report is discarded and it never writes `<temp>`), and leaves stdout empty |
+| `out_written_once_with_warmup` | a `--local --out <temp>` run with `FLEX_ODBC_PERF_NO_WARMUP` removed exits 0, writes exactly one report (the warm-up child's stdout report is discarded and it never writes `<temp>`), and leaves stdout empty |
 | `local_retry_reruns_only_the_regressed_phase` | a baseline with `tolerance_percent = 0.0`, `local.info` at `GATE_FLOOR_NS`, and every other phase at `1e12` makes only `local.info` regress; `--local --iterations 1 --warmup 0 --compare <baseline> --enforce` exits 3, the report has `retry.attempts == 3` and `retry.phases == ["local.info"]`, only `local.info` is `regressed`, and stderr contains `retried 1 phase(s) in 3 attempt(s): local.info` |
 
 The same integration test also writes temporary baselines from its own
-report: one with a matching machine tag and `tolerance_percent = 200.0`
+report: one with a matching machine tag and `tolerance_percent = 50.0`
 (expects exit 0), and one with a matching tag, `tolerance_percent = -1000.0`,
 and every phase's `p95_ns = GATE_FLOOR_NS` so every phase is gated and
 regresses whatever the runner's measured speed (expects exit 3; do not use
 `0.0`, which the contract maps to delta 0, do not use a sub-floor baseline,
 which never gates, and do not rely on a zero tolerance, which needs the
-measured p95 to exceed the baseline). A third
+measured p95 to exceed the baseline). These comparison runs use
+`--iterations 1 --warmup 0`, so the temporary baselines carry
+`machine_tag.iterations == 1` and `machine_tag.warmup == 0`. A third
 baseline with one changed machine-tag field expects `matched = false` and exit
 0 even with `--enforce`. A baseline without a top-level tolerance expects the
 200.0 default. These are temp files under the test's `tempfile`
@@ -1193,7 +1202,7 @@ Acceptance matrix:
 | --- | --- |
 | `cargo run -q -p flex-odbc-perf -- --local` | exit 0; stdout is one JSON report with all 26 phases, `scan_rows: 1000000`, `environments: 4`, `mock_mode: "none"`, and a machine-tag `commit` (no top-level `commit`); stderr carries the summary; the recorded run is preceded by one discarded warm-up child; machine-tag (`git`, `rustc`) and warm-up subprocesses run outside timing, and `--local` timing spawns no sidecar, TLS, IPC, or child process |
 | `.\scripts\perf.ps1` | exit 0; `.local/perf/local.json` written and parses; stdout empty; one warm-up child precedes the recorded run |
-| `.\scripts\perf.ps1 -Compare <baseline.json> -Enforce` | exit 0 when no phase exceeds its effective tolerance (per-phase override or top-level/default 200%); a matched regression re-runs only the regressed phases (up to 3 retries, 1 s cooldown, 120 s budget, calibrator never re-run) and exits 3 only if a phase is still regressed; exit 0 on a machine-tag mismatch; exit 1 (no report) on a missing phase or malformed baseline |
+| `.\scripts\perf.ps1 -Compare <baseline.json> -Enforce` | exit 0 when no phase exceeds its effective tolerance (per-phase override or top-level/default 200%); a matched regression re-runs only the regressed phases (up to 3 retries, 1 s cooldown unless `FLEX_ODBC_PERF_RETRY_COOLDOWN_MS` overrides it, 120 s budget, calibrator never re-run) and exits 3 only if a phase is still regressed; exit 0 on a machine-tag mismatch; exit 1 (no report) on a missing phase or malformed baseline |
 | `.\scripts\perf.ps1 -Profile bogus` (also `-Profile ''`, `-Profile Release`) | exit 2; stderr names `-Profile`; stdout empty; no report; no cargo invocation |
 | `.\scripts\perf.ps1 -Profile release` | exit 0; report `cargo_profile: "release"` and `machine_tag.cargo_profile: "release"`; default `-Out` `.local/perf/local.json` unchanged; cargo fallback `cargo run --locked --release -q -p flex-odbc-perf -- ...` |
 | `.\scripts\perf.ps1 -Target mock -Dll target\test-dll\debug\flex_odbc.dll -Profile release -ScanRows 100000 -Out tools/perf/baselines/mock-release.json` | exit 0; baseline parses with `schema 1`, `mode "mock"`, `target "mock"`, `transport "dll"`, `cargo_profile "release"`, `scan_rows 100000`, `machine_tag.dll_sha256` a 64-character lowercase hex digest of the test DLL, 28 phases in order, no `jar_sha256` or DM keys |
@@ -1243,8 +1252,9 @@ Acceptance matrix:
   green in their own binary after implementation, and add no SQL Server
   scenario, capture, or `PENDING_REPLAY` entry.
 - The single-phase retry revision adds `tools/perf/src/retry.rs`
-  (`compare_with_retry`, `MAX_RETRIES = 3`, `COOLDOWN = 1s`,
-  `RETRY_BUDGET = 120s`), the optional top-level `retry` report object, and
+  (`compare_with_retry`, `MAX_RETRIES = 3`, `COOLDOWN = 1s` with the test-only
+  `FLEX_ODBC_PERF_RETRY_COOLDOWN_MS` override, `RETRY_BUDGET = 120s`), the
+  optional top-level `retry` report object, and
   per-target `rerun` entry points for `--local`, `--target mock`, and
   `--target sidecar`; it adds the `retry::tests::*` unit tests and the
   `local_retry_reruns_only_the_regressed_phase` and

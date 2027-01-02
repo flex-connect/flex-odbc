@@ -31,7 +31,8 @@ fn run_with_env(args: &[&str], env: &[(&str, Option<&str>)]) -> Output {
     command
         .args(["-NoProfile", "-NonInteractive", "-File"])
         .arg(script())
-        .args(args);
+        .args(args)
+        .env("FLEX_ODBC_PERF_NO_WARMUP", "1");
     for (key, value) in env {
         match value {
             Some(value) => {
@@ -101,6 +102,8 @@ fn perf_script_validation() {
         (&["-Warmup", "-1"], "-Warmup"),
         (&["-ScanRows", "5"], "-ScanRows"),
         (&["-Target", "mock", "-ScanRows", "0"], "-ScanRows"),
+        (&["-SkipLob"], "-SkipLob"),
+        (&["-Target", "local", "-SkipLob"], "-SkipLob"),
         (&["-Target", "bogus"], "-Target"),
         (&["-Target", "java/h2", "-Sidecar", ""], "-Sidecar"),
     ];
@@ -124,7 +127,9 @@ fn perf_script_validation() {
     // A plain mock run is report-only, unprivileged, and names the linked SDK.
     // Two 100-row pages exercise the paged scan without the tool's default
     // 1,000,000-row scan, which the scan phases run regardless of -Iterations
-    // and -Warmup.
+    // and -Warmup. `-SkipLob` is passed because this test does not assert the
+    // LOB phases; `convert_phase_sample_counts` in `mock_acceptance.rs` is the
+    // one test that keeps them.
     let directory = tempfile::tempdir().expect("a temporary directory");
     let out = directory.path().join("mock.json");
     let output = run(&[
@@ -136,6 +141,7 @@ fn perf_script_validation() {
         "0",
         "-ScanRows",
         "200",
+        "-SkipLob",
         "-Out",
         &out.display().to_string(),
     ]);
@@ -160,6 +166,7 @@ fn perf_script_validation() {
 
     // The bounded scan still crosses a page boundary.
     let phases = report["phases"].as_array().expect("a phase array");
+    assert_eq!(phases.len(), 26, "26 non-LOB phases");
     let samples = |name: &str| {
         phases
             .iter()
@@ -191,6 +198,7 @@ fn perf_script_require_match() {
         "0",
         "-ScanRows",
         "200",
+        "-SkipLob",
         "-Compare",
         &mismatched.display().to_string(),
         "-RequireMatch",
@@ -233,6 +241,7 @@ fn perf_script_require_match() {
         "0",
         "-ScanRows",
         "200",
+        "-SkipLob",
         "-Compare",
         &baseline.display().to_string(),
         "-RequireMatch",
@@ -370,6 +379,7 @@ fn perf_script_environments() {
         "200",
         "-Environments",
         "2",
+        "-SkipLob",
         "-Out",
         &out.display().to_string(),
     ]);
@@ -408,6 +418,7 @@ fn perf_script_environments() {
             "200",
             "-Environments",
             "2",
+            "-SkipLob",
             "-Out",
             &out.display().to_string(),
         ],
@@ -446,6 +457,7 @@ fn perf_script_cargo_locked() {
             "0",
             "-ScanRows",
             "200",
+            "-SkipLob",
             "-Out",
             &out.display().to_string(),
         ],
@@ -491,6 +503,7 @@ fn perf_script_cargo_locked() {
             "0",
             "-ScanRows",
             "200",
+            "-SkipLob",
             "-Out",
             &out.display().to_string(),
         ],
@@ -707,6 +720,7 @@ fn perf_script_profile() {
             "0",
             "-ScanRows",
             "200",
+            "-SkipLob",
             "-Out",
             &out.display().to_string(),
         ],

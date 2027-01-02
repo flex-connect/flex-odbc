@@ -228,7 +228,7 @@ fn compare(
                 )
             })?
         },
-        std::thread::sleep,
+        |_| std::thread::sleep(crate::retry::cooldown()),
         crate::retry::RETRY_BUDGET,
     )?;
     Ok((phases, Some(comparison), retry))
