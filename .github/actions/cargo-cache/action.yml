@@ -61,9 +61,9 @@ runs:
         path: |
           target/debug
           ${{ inputs.test-dll == 'true' && 'target/test-dll' || '' }}
-        key: ${{ runner.os }}-cargo-debug-v2-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}-${{ hashFiles('sdk/**/*.rs', 'crates/**/*.rs', 'setup/**/*.rs', 'test-harness/**/*.rs', 'samples/**/*.rs', 'tools/client-simulator/**/*.rs', 'tools/perf/**/*.rs', 'proto/**/*.proto', 'config/setup-schema.json', 'sdk/abi-tests/exported-symbols.txt', 'tools/client-simulator/power-bi/direct-query/direct-query-cases.json', 'test-data/expected/sql-normalization.json', 'setup/flex_odbc_setup.def', 'test-harness/app.manifest', '**/build.rs') }}
+        key: ${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}-${{ hashFiles('sdk/**/*.rs', 'crates/**/*.rs', 'setup/**/*.rs', 'test-harness/**/*.rs', 'samples/**/*.rs', 'tools/client-simulator/**/*.rs', 'tools/perf/**/*.rs', 'proto/**/*.proto', 'config/setup-schema.json', 'sdk/abi-tests/exported-symbols.txt', 'tools/client-simulator/power-bi/direct-query/direct-query-cases.json', 'test-data/expected/sql-normalization.json', 'setup/flex_odbc_setup.def', 'test-harness/app.manifest', '**/build.rs') }}
         restore-keys: |
-          ${{ runner.os }}-cargo-debug-v2-
+          ${{ runner.os }}-cargo-debug-
 
     - name: Restore Cargo debug target
       if: ${{ inputs.target == 'debug' && inputs.save-target != 'true' }}
@@ -72,9 +72,9 @@ runs:
         path: |
           target/debug
           ${{ inputs.test-dll == 'true' && 'target/test-dll' || '' }}
-        key: ${{ runner.os }}-cargo-debug-v2-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}-${{ hashFiles('sdk/**/*.rs', 'crates/**/*.rs', 'setup/**/*.rs', 'test-harness/**/*.rs', 'samples/**/*.rs', 'tools/client-simulator/**/*.rs', 'tools/perf/**/*.rs', 'proto/**/*.proto', 'config/setup-schema.json', 'sdk/abi-tests/exported-symbols.txt', 'tools/client-simulator/power-bi/direct-query/direct-query-cases.json', 'test-data/expected/sql-normalization.json', 'setup/flex_odbc_setup.def', 'test-harness/app.manifest', '**/build.rs') }}
+        key: ${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}-${{ hashFiles('sdk/**/*.rs', 'crates/**/*.rs', 'setup/**/*.rs', 'test-harness/**/*.rs', 'samples/**/*.rs', 'tools/client-simulator/**/*.rs', 'tools/perf/**/*.rs', 'proto/**/*.proto', 'config/setup-schema.json', 'sdk/abi-tests/exported-symbols.txt', 'tools/client-simulator/power-bi/direct-query/direct-query-cases.json', 'test-data/expected/sql-normalization.json', 'setup/flex_odbc_setup.def', 'test-harness/app.manifest', '**/build.rs') }}
         restore-keys: |
-          ${{ runner.os }}-cargo-debug-v2-
+          ${{ runner.os }}-cargo-debug-
 
     # Release-profile artifacts only; this profile has its own cache.
     - name: Cache Cargo release target

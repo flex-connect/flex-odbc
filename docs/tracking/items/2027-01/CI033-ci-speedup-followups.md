@@ -21,4 +21,4 @@ updated: 2027-01-02
 - Expected: the tail steps overlap the unit test wave or each other without changing coverage or env isolation; Build (debug) compiles the setup DLL in the same cargo invocation as the harness/perf/sample/client-simulator packages without changing the staged artifacts; the `flex_odbc_server` flake is reproduced and fixed or documented; gate assertions and docs match.
 - Needed: update `ci.yml` (`unit_test`, `build_debug`), `scripts/gate.ps1` assertions and self-tests, docs, and frozen specs; record the flake cause.
 - Related held follow-up: move the deps cache save (`save-deps: 'true'`) from `build_debug` to `build_release`; held because Build (release) was slower on run 53252687807.
-- PR: #1248
+- Landed in: PR #1248 (item stays open for the follow-up work)
