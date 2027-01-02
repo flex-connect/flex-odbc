@@ -135,10 +135,11 @@ Out of scope:
     restore-keys `${{ runner.os }}-cargo-deps-`.
   - Debug target cache when `target == 'debug'`: path `target/debug` plus
     `target/test-dll` when `test-dll == 'true'`, key
-    `${{ runner.os }}-cargo-debug-v2-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}-${{ hashFiles('sdk/**/*.rs', 'crates/**/*.rs', 'setup/**/*.rs', 'test-harness/**/*.rs', 'samples/**/*.rs', 'tools/client-simulator/**/*.rs', 'tools/perf/**/*.rs', 'tools/dm-proxy/src/**/*.rs', 'proto/**/*.proto', 'config/setup-schema.json', 'sdk/abi-tests/exported-symbols.txt', 'tools/client-simulator/power-bi/direct-query/direct-query-cases.json', 'test-data/expected/sql-normalization.json', 'setup/flex_odbc_setup.def', 'test-harness/app.manifest', '**/build.rs') }}`
+    `${{ runner.os }}-cargo-debug-v2-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}-${{ hashFiles('sdk/**/*.rs', 'crates/**/*.rs', 'setup/**/*.rs', 'test-harness/**/*.rs', 'samples/**/*.rs', 'tools/client-simulator/**/*.rs', 'tools/perf/**/*.rs', 'proto/**/*.proto', 'config/setup-schema.json', 'sdk/abi-tests/exported-symbols.txt', 'tools/client-simulator/power-bi/direct-query/direct-query-cases.json', 'test-data/expected/sql-normalization.json', 'setup/flex_odbc_setup.def', 'test-harness/app.manifest', '**/build.rs') }}`
     (CI032: the source hash uses explicit roots, never `**/*.rs` or
-    `tools/**/*.rs`, which can match generated files under `target/`; it
-    includes the compile-time inputs `direct-query-cases.json`,
+    `tools/**/*.rs`, which can match generated files under a nested
+    standalone-workspace target such as `tools/dm-proxy/target/`; it includes
+    the compile-time inputs `direct-query-cases.json`,
     `sql-normalization.json`, `flex_odbc_setup.def`, and `app.manifest`),
     restore-keys `${{ runner.os }}-cargo-debug-v2-`; uses `actions/cache` when
     `save-target == 'true'`, otherwise `actions/cache/restore`.
@@ -158,11 +159,13 @@ Out of scope:
   CI032 drops `client-simulator`):
   - `build_debug`: `save-deps: 'true'`, `save-target: 'true'`, `target: debug`,
     `test-dll: 'true'`.
-  - `lint`: `target: debug` (restore-only: no save flags, no `test-dll`;
-    CI029).
+  - `lint`: `target: debug`, `test-dll: 'true'` (restore-only: no save flags;
+    CI029; CI032: `test-dll` keeps the cache path list, and so the cache
+    version, identical to `build_debug`).
   - `build_release`: `save-target: 'true'`, `target: release` (no
     `save-deps`).
-  - `unit_test`: `target: debug` (no save flags, no `test-dll`).
+  - `unit_test`: `target: debug`, `test-dll: 'true'` (no save flags; CI032:
+    same cache version as `build_debug`).
   - `abi_test`, `conformance`, `samples_rust`: `target: debug`,
     `test-dll: 'true'` (no save flags).
 - No inline `dtolnay/rust-toolchain` remains in `ci.yml`. No cargo-cache
@@ -238,7 +241,7 @@ by the tester. Hermetic: reads repository files only.
   as `build_debug`, runs on `windows-latest` with `timeout-minutes: 30`,
   checks out the repository, installs Rust with
   `components: rustfmt, clippy`, restores the debug cargo cache
-  (`target: debug`, no save or `test-dll` input), runs
+  (`target: debug`, `test-dll: 'true'`, no save flags), runs
   `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`,
   `cargo fmt --manifest-path installer\custom-action\Cargo.toml -- --check`,

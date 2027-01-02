@@ -155,7 +155,8 @@ Out of scope:
   `cargo test -p flex-odbc-perf --test mock_acceptance dll_transport_parity -- --ignored --test-threads=1`).
 - CI028 update: the package test binaries (including `flex-odbc-perf`) run in
   `.\scripts\run-test-binaries.ps1 -Package 'flex-odbc','flex-odbc-proto','flex-odbc-server','flex-odbc-setup','flex-odbc-test-support','flex-odbc-perf','client-simulator'`
-  instead of seven sequential `cargo test` steps; the workspace guard, DACL step,
+  instead of the six sequential `cargo test` steps (plus the separate
+  `client-simulator` step); the workspace guard, DACL step,
   perf parity step, proto schema guard, elevated-runner assert, TLS 307 step,
   and CA cleanup stay.
 - CI032 update: `client-simulator` moves from the excluded list to the tested

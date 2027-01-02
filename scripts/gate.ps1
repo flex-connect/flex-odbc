@@ -1599,7 +1599,7 @@ function Invoke-GateSelfTests {
             $cargoCacheText.Contains('~/.cargo/git') -and
             ($cargoCacheText -match 'key:\s*["'']?\$\{\{\s*runner\.os\s*\}\}-cargo-deps-\$\{\{\s*hashFiles\(["'']\*\*/Cargo\.lock["''],\s*["'']\*\*/Cargo\.toml["''],\s*["'']rust-toolchain\.toml["'']\)\s*\}\}["'']?') -and
             ($cargoCacheText -match 'restore-keys:\s*(?:\|\s*\r?\n\s*)?\$\{\{\s*runner\.os\s*\}\}-cargo-deps-') -and
-            ($cargoCacheText -match 'key:\s*["'']?\$\{\{\s*runner\.os\s*\}\}-cargo-debug-v2-\$\{\{\s*hashFiles\(["'']\*\*/Cargo\.lock["''],\s*["'']\*\*/Cargo\.toml["''],\s*["'']rust-toolchain\.toml["'']\)\s*\}\}-\$\{\{\s*hashFiles\(["'']sdk/\*\*/\*\.rs["''],\s*["'']crates/\*\*/\*\.rs["''],\s*["'']setup/\*\*/\*\.rs["''],\s*["'']test-harness/\*\*/\*\.rs["''],\s*["'']samples/\*\*/\*\.rs["''],\s*["'']tools/client-simulator/\*\*/\*\.rs["''],\s*["'']tools/perf/\*\*/\*\.rs["''],\s*["'']tools/dm-proxy/src/\*\*/\*\.rs["''],\s*["'']proto/\*\*/\*\.proto["''],\s*["'']config/setup-schema\.json["''],\s*["'']sdk/abi-tests/exported-symbols\.txt["''],\s*["'']tools/client-simulator/power-bi/direct-query/direct-query-cases\.json["''],\s*["'']test-data/expected/sql-normalization\.json["''],\s*["'']setup/flex_odbc_setup\.def["''],\s*["'']test-harness/app\.manifest["''],\s*["'']\*\*/build\.rs["'']\)\s*\}\}["'']?') -and
+            ($cargoCacheText -match 'key:\s*["'']?\$\{\{\s*runner\.os\s*\}\}-cargo-debug-v2-\$\{\{\s*hashFiles\(["'']\*\*/Cargo\.lock["''],\s*["'']\*\*/Cargo\.toml["''],\s*["'']rust-toolchain\.toml["'']\)\s*\}\}-\$\{\{\s*hashFiles\(["'']sdk/\*\*/\*\.rs["''],\s*["'']crates/\*\*/\*\.rs["''],\s*["'']setup/\*\*/\*\.rs["''],\s*["'']test-harness/\*\*/\*\.rs["''],\s*["'']samples/\*\*/\*\.rs["''],\s*["'']tools/client-simulator/\*\*/\*\.rs["''],\s*["'']tools/perf/\*\*/\*\.rs["''],\s*["'']proto/\*\*/\*\.proto["''],\s*["'']config/setup-schema\.json["''],\s*["'']sdk/abi-tests/exported-symbols\.txt["''],\s*["'']tools/client-simulator/power-bi/direct-query/direct-query-cases\.json["''],\s*["'']test-data/expected/sql-normalization\.json["''],\s*["'']setup/flex_odbc_setup\.def["''],\s*["'']test-harness/app\.manifest["''],\s*["'']\*\*/build\.rs["'']\)\s*\}\}["'']?') -and
             ($cargoCacheText -notmatch 'hashFiles\([^)]*["'']\*\*/\*\.rs["'']') -and
             ($cargoCacheText -notmatch '["'']tools/\*\*/\*\.rs["'']') -and
             ($cargoCacheText -match 'restore-keys:\s*(?:\|\s*\r?\n\s*)?\$\{\{\s*runner\.os\s*\}\}-cargo-debug-v2-') -and
@@ -1636,9 +1636,9 @@ function Invoke-GateSelfTests {
     $cargoCacheInlineOk = $true
     foreach ($spec in @(
             @{ Job = 'build_debug'; SaveDeps = 'true'; SaveTarget = 'true'; Target = 'debug'; TestDll = 'true' },
-            @{ Job = 'lint'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = $null },
+            @{ Job = 'lint'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = 'true' },
             @{ Job = 'build_release'; SaveDeps = $null; SaveTarget = 'true'; Target = 'release'; TestDll = $null },
-            @{ Job = 'unit_test'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = $null },
+            @{ Job = 'unit_test'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = 'true' },
             @{ Job = 'abi_test'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = 'true' },
             @{ Job = 'conformance'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = 'true' },
             @{ Job = 'samples_rust'; SaveDeps = $null; SaveTarget = $null; Target = 'debug'; TestDll = 'true' })) {
@@ -1686,7 +1686,7 @@ function Invoke-GateSelfTests {
         ($null -eq (Get-CiActionWithValue $ciLintCacheUse 'save')) -and
         ($null -eq (Get-CiActionWithValue $ciLintCacheUse 'save-deps')) -and
         ($null -eq (Get-CiActionWithValue $ciLintCacheUse 'save-target')) -and
-        ($null -eq (Get-CiActionWithValue $ciLintCacheUse 'test-dll'))
+        ((Get-CiActionWithValue $ciLintCacheUse 'test-dll') -eq 'true')
     $ciLintWorkspaceFmtOk = $ciLintBlock -match '(?m)^\s*run:\s*cargo fmt --all -- --check\s*$'
     $ciLintWorkspaceClippyOk = $ciLintBlock -match '(?m)^\s*run:\s*cargo clippy --workspace --all-targets -- -D warnings\s*$'
     $ciLintCustomFmtOk = $ciLintBlock -match '(?m)^\s*run:\s*cargo fmt --manifest-path installer\\custom-action\\Cargo\.toml -- --check\s*$'

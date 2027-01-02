@@ -665,7 +665,7 @@ $DsnKey = Join-Path $IniRoot $DsnName
 function Test-StagedSetup {
     foreach ($path in @($Dll, $SetupDll, $StagedSchema)) {
         if (-not (Test-Path $path)) {
-            Skip "the staged setup is missing $path; run .\scripts\build-sdk.ps1 first, or stage the artifact for -SkipBuild."
+            Skip "the staged setup is missing $path; run .\scripts\build-sdk.ps1 first, or stage the artifact (CI's E2E job does this for -SkipBuild)."
         }
     }
 }

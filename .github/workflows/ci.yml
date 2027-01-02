@@ -236,11 +236,13 @@ jobs:
           components: rustfmt, clippy
 
       # Restore-only: Build (debug) saves the shared dependency and debug
-      # target caches for the other jobs.
+      # target caches for the other jobs. test-dll keeps the path list (and so
+      # the cache version) identical to Build (debug).
       - name: Cache Cargo
         uses: ./.github/actions/cargo-cache
         with:
           target: debug
+          test-dll: 'true'
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -580,10 +582,13 @@ jobs:
       - name: Install Rust
         uses: ./.github/actions/install-rust
 
+      # test-dll keeps the path list (and so the cache version) identical to
+      # Build (debug), which saves the shared debug target cache.
       - name: Cache Cargo
         uses: ./.github/actions/cargo-cache
         with:
           target: debug
+          test-dll: 'true'
 
       # Stage the mock sidecar and test DLL the client-simulator tests load.
       # The shared runner strips inherited FLEX_ODBC_DLL, so the DLL must sit
