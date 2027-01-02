@@ -34,25 +34,28 @@ if (-not $Report) {
         $Report = [System.IO.File]::ReadAllText($ReportPath)
     }
 }
-if (-not $Report -and -not $Summary) { throw 'reviewer report is empty' }
+if (-not $Summary) { throw 'reviewer summary is required' }
+$parsedSummary = ConvertFrom-ReviewerSummary $Summary
 
 $written = @()
 if ($Report) {
     $written = @(Save-ReviewerMailboxFindings -TaskId $TaskId -Report $Report -QueueFile $QueuePath)
 }
-$summaryCount = Get-ReviewerSummaryCount $Summary
-if ($null -ne $summaryCount -and $summaryCount -ne $written.Count) {
-    throw ("finding count mismatch: summary {0}, persisted {1}" -f $summaryCount, $written.Count)
+if ($parsedSummary.count -ne $written.Count) {
+    throw ("finding count mismatch: summary {0}, persisted {1}" -f $parsedSummary.count, $written.Count)
 }
-if ($Summary -match '(?i)security:\s*yes' -or $Summary -match '(?i)\bsecurity\b') {
-    $hasSecurity = $false
-    foreach ($path in $written) {
-        $parsed = ConvertFrom-TaskMailboxMessage $path
-        if ($parsed -and ($parsed.body -match '(?i)security:' -or $parsed.refs -match '(?i)security')) { $hasSecurity = $true }
+$hasSecurity = $false
+foreach ($path in $written) {
+    $parsed = ConvertFrom-TaskMailboxMessage $path
+    if ($parsed -and ($parsed.body -match '(?im)(^|\n)\s*security:\s*(low|medium|high|critical)\b' -or $parsed.refs -match '(?i)security:')) {
+        $hasSecurity = $true
     }
-    if ($written.Count -gt 0 -and -not $hasSecurity -and $Summary -match '(?i)security:\s*yes') {
-        throw 'summary flags a security finding but no persisted finding is marked security'
-    }
+}
+if ($parsedSummary.security -ne 'none' -and -not $hasSecurity) {
+    throw 'summary flags a security finding but no persisted finding uses security: <severity>'
+}
+if ($parsedSummary.security -eq 'none' -and $hasSecurity) {
+    throw 'persisted finding is marked security but the summary says security: none'
 }
 
 $status = if ($written.Count -eq 0) { 'clean' } else { 'findings' }

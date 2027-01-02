@@ -15,19 +15,58 @@ a short return summary; the reviewer never applies fixes; the architect decides 
 two lines, it changes no behavior, and it touches no frozen fixture path,
 unsafe, FFI, or wire code; the 3-round limit stays.
 
+Reviewer output uses two assistant messages. The earlier message holds the
+full `mailbox` finding blocks, or no blocks on a clean review. A later tool
+call does not start a new review round. The final message is only this
+summary:
+
+```text
+status: clean
+count: 0
+security: none
+outcome: pass
+```
+
+or, when there are findings:
+
+```text
+status: findings
+count: 1
+security: none
+outcome: one low finding
+```
+
+A security finding uses the existing reviewer line
+`security: <severity> <file:line>`. The summary then uses that same form,
+for example `security: high sdk/src/ffi.rs:40`, and the mailbox finding
+body starts with `security: <severity>`.
+
 ## task-architect.md
 
-Replace `you may apply a minimal, targeted repair yourself when that is the
-smallest safe change` with:
+Replace this exact text:
+
+```text
+you may apply a minimal, targeted repair
+yourself when that is the smallest safe change
+```
+
+with:
 
 ```text
 you may fix a review finding yourself only under the reviewer-fix
 ownership rule: severity Low, one or two lines, no behavior change, and
-no frozen fixture path, unsafe, FFI, or wire code.
+no frozen fixture path, unsafe, FFI, or wire code
 ```
 
-Replace the `implemented` triage sentence that starts `Triage findings: a
-one-line fallout fix` with:
+Replace this exact triage text:
+
+```text
+Triage findings: a
+  one-line fallout fix you may apply yourself and must name in your report;
+  anything substantive goes back to `task-coder` through a new Agent call.
+```
+
+with:
 
 ```text
 Triage findings from the mailbox files. You decide who fixes each finding
@@ -36,15 +75,24 @@ and write a decision message: `fixed by architect in <sha>` or
 change is one or two lines, it changes no behavior (typos, names, comments,
 doc wording), and it touches no frozen fixture path, unsafe, FFI, or wire
 code. Everything else goes to the coder with the message file path.
-After the reviewer returns, read `review-persist.json` in the mailbox.
-A missing or failed receipt is not a clean review.
+Immediately when each reviewer returns, and before checkpointing
+reviewer-done, read `review-persist-<agent-type>.json` for that reviewer.
+A missing, pending, or failed receipt is not a clean review.
 ```
 
-Replace `You may not edit implementation code except the one-line fallout fix above.` with:
+Replace this exact text:
 
 ```text
-You may not edit implementation code except a finding that meets the
-mailbox self-fix rule above.
+You may not edit
+  implementation code except the one-line fallout fix above.
+```
+
+with:
+
+```text
+You may not edit
+  implementation code except a finding that meets the mailbox self-fix
+  rule above.
 ```
 
 Replace `the reviewer's findings through you; relay the questions.` with:
@@ -54,27 +102,44 @@ the reviewer's findings through mailbox files; pass the message path, not
 the full text.
 ```
 
-Add after the context-size rule:
+Add after the `Keep your context small` bullet:
 
 ```text
 - Mailbox: give each subagent the absolute path of
   `.local/queue/tasks/<id>/msgs/`. Pass only message file paths and your
   decisions. Require a short return summary: status, mailbox paths, and a
   one-line outcome. The persist hook writes reviewer findings from
-  `agent_transcript_path`. After review, read `review-persist.json`.
-  Retries and resumes keep existing mailbox messages.
+  `agent_transcript_path` with `scripts/persist-reviewer-mailbox.ps1`.
+  Immediately when each reviewer returns, read
+  `review-persist-<agent-type>.json` for that reviewer before
+  checkpointing reviewer-done. Retries and resumes keep existing mailbox
+  messages.
 ```
 
 ## task-coder.md
 
-Replace `discuss it with the tester through the architect` with:
+Replace this exact text:
+
+```text
+discuss it with the
+  tester through the architect
+```
+
+with:
 
 ```text
 write a spec-defect mailbox message to the absolute mailbox path in the
 spawn prompt. The architect passes that path to the tester.
 ```
 
-Replace `present your evidence through the architect` with:
+Replace this exact text:
+
+```text
+present your evidence
+  through the architect
+```
+
+with:
 
 ```text
 write a mailbox message with your evidence. The architect passes the path.
@@ -113,17 +178,68 @@ Keep the read-only opening. Add:
 - Stay read-only. Do not write mailbox files. Put full `mailbox` finding
   blocks in an earlier assistant message with `from`, `to`, `type: finding`,
   `refs`, `severity`, and `size` (`trivial`, `small`, or `normal`).
-  The final message is only a short summary: status, count, outcome, and
-  for each finding severity, security, size, file:line + symbol. Always
-  flag security findings in the summary. The persist hook writes those
-  findings. Never apply fixes.
+  A security finding body starts with `security: <severity>`. You may use
+  tools after that message. Then send a separate final message that is only
+  this short summary: `status: clean` or `status: findings`, `count: <n>`,
+  and `count: 0` when clean, `security: none` or
+  `security: <severity> <file:line>`, and `outcome: <one line>`. Do not put
+  mailbox blocks in the final message. The persist hook writes those
+  findings. The reviewer never applies fixes.
 ```
 
-Replace `respond with the reference evidence through the architect` with:
+Replace this exact text:
+
+```text
+respond with the reference evidence through
+  the architect
+```
+
+with:
 
 ```text
 return the reference evidence in a mailbox finding block for the persist
 helper.
+```
+
+Replace this exact text:
+
+```text
+- Report in 40 lines or fewer. List findings only as severity, the symbol or
+  test name, and a one-line fix. If every check passes, one line: `pass`.
+```
+
+with:
+
+```text
+- Put findings in the earlier mailbox message. The final message is only
+  the short summary above. A clean review uses `count: 0`.
+```
+
+## second-family-reviewer.md
+
+Keep the read-only opening. Add the same reviewer mailbox rule used for
+`task-reviewer.md`.
+
+Replace this exact text:
+
+```text
+- Report findings only as severity, `file:line`, and a one-line fix. If every
+  check passes, one line: `pass`. Report in 40 lines or fewer.
+```
+
+with:
+
+```text
+- Stay read-only. Do not write mailbox files. Put full `mailbox` finding
+  blocks in an earlier assistant message with `from`, `to`, `type: finding`,
+  `refs`, `severity`, and `size` (`trivial`, `small`, or `normal`).
+  A security finding body starts with `security: <severity>`. You may use
+  tools after that message. Then send a separate final message that is only
+  this short summary: `status: clean` or `status: findings`, `count: <n>`,
+  and `count: 0` when clean, `security: none` or
+  `security: <severity> <file:line>`, and `outcome: <one line>`. Do not put
+  mailbox blocks in the final message. The persist hook writes those
+  findings. The reviewer never applies fixes.
 ```
 
 ## Hook and settings
@@ -131,9 +247,29 @@ helper.
 Keep `.claude/hooks/block-reviewer-writes.mjs` denying every reviewer
 `Write`/`Edit` and file-writing shell command.
 
-Add this `SubagentStop` block to `.claude/settings.json`:
+Add these blocks to `.claude/settings.json`. SubagentStop
+`additionalContext` is delivered to the subagent, not the parent architect.
+The `Agent` PostToolUse hook reads the receipt and reports a missing,
+pending, or failed persist to the architect.
 
 ```json
+"SubagentStart": [
+  {
+    "matcher": "task-reviewer|second-family-reviewer",
+    "hooks": [
+      {
+        "type": "command",
+        "command": "pwsh",
+        "args": [
+          "-NoProfile",
+          "-File",
+          "${CLAUDE_PROJECT_DIR}/scripts/persist-reviewer-mailbox-hook.ps1"
+        ],
+        "timeout": 30
+      }
+    ]
+  }
+],
 "SubagentStop": [
   {
     "matcher": "task-reviewer|second-family-reviewer",
@@ -153,9 +289,30 @@ Add this `SubagentStop` block to `.claude/settings.json`:
 ]
 ```
 
-The hook reads `agent_transcript_path`, not the parent `transcript_path`.
-It reads `FLEX_ODBC_QUEUE_TASK` and `FLEX_ODBC_QUEUE_PATH`. If either is
-missing, it fails and does not write a worktree mailbox.
+Add this handler to the existing `PostToolUse` array:
+
+```json
+{
+  "matcher": "Agent|Task",
+  "hooks": [
+    {
+      "type": "command",
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${CLAUDE_PROJECT_DIR}/scripts/alert-reviewer-mailbox-hook.ps1"
+      ],
+      "timeout": 15
+    }
+  ]
+}
+```
+
+The stop hook reads `agent_transcript_path`, not the parent `transcript_path`.
+It reads `FLEX_ODBC_QUEUE_TASK` and `FLEX_ODBC_QUEUE_PATH`. If both are
+absent, the hook skips. If only one is set, or the path is not absolute, it
+fails and does not write a worktree mailbox.
 
 If a lane worktree cannot read the primary `.local/queue` folder, add that
 folder to `additionalDirectories` in local settings.

@@ -24,11 +24,16 @@ Each subagent returns a short summary: status, mailbox paths, and a one-line
 outcome.
 
 The reviewer never applies fixes and stays read-only. Full `mailbox`
-finding blocks go in an earlier assistant message. The final message is a
-short summary. The SubagentStop hook reads `agent_transcript_path` and
-`scripts/persist-reviewer-mailbox.ps1` writes those findings. After review,
-read `review-persist.json`. A missing or failed receipt is not a clean
-review. The architect decides who fixes each finding and records the
+finding blocks go in an earlier assistant message. Tool calls after that
+message do not start a new review round. The final message is a separate
+short summary with this exact shape: `status: clean` or `status: findings`,
+`count: <n>` (`0` on a clean review), `security: none` or
+`security: <severity> <file:line>`, and `outcome: <one line>`. The
+SubagentStop hook reads `agent_transcript_path` and
+`scripts/persist-reviewer-mailbox.ps1` writes those findings. Immediately
+when each reviewer returns, and before `reviewer-done`, read
+`review-persist-<agent-type>.json` for that reviewer. A missing, pending,
+or failed receipt is not a clean review. The architect decides who fixes each finding and records the
 outcome in the mailbox, either `fixed by architect in <sha>` or `sent to coder`.
 The architect fixes a finding itself only when severity is Low, the change is
 one or two lines, it changes no behavior (typos, names, comments, doc wording),
@@ -140,15 +145,16 @@ finding) and the replay CLI
 <pending> pending, 0 failed. Skip the full gate only when the architect says
 the coder's green gate covers this exact tree and you change nothing; after
 any fix you make, run the full gate yourself.
-Report in 40 lines or fewer. Findings only: severity, file:line, one-line
-fix (a security finding is prefixed `security:`). One line if every check
-passes. Do not edit, commit, push, or merge. Stay read-only: do not write mailbox files. Put full mailbox finding
-blocks in an earlier assistant message (from, to, type: finding, refs
-file:line and commit, severity, size: trivial|small|normal). The final
-message is only a short summary: status, count, outcome, and for each
-finding severity, security, size, file:line + symbol. Always flag
-security findings in the summary. The persist hook writes the findings.
-The reviewer never applies fixes.
+Do not edit, commit, push, or merge. Stay read-only: do not write mailbox
+files. Put full mailbox finding blocks in an earlier assistant message
+(from, to, type: finding, refs file:line and commit, severity, size:
+trivial|small|normal). A security finding body starts with
+`security: <severity>`. You may use tools after that message. Then send a
+separate final message that is only this summary:
+`status: clean` or `status: findings`, `count: <n>` (`0` when clean),
+`security: none` or `security: <severity> <file:line>`, and
+`outcome: <one line>`. Do not put mailbox blocks in the final message.
+The persist hook writes the findings. The reviewer never applies fixes.
 ```
 
 The architect triages the reviewer's findings and decides who fixes each
