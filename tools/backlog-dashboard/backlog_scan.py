@@ -26,7 +26,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-_DEF_ID_RE = re.compile(r"DEF-\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*")
+_DEF_ID_RE = re.compile(
+    r"(?:(?:ARC|DOC|CI|CMP|CON|DP|FFI|MEM|PRF|SEC|TST|WIR|WFL)\d{3}"
+    r"|DEF-\d{4}-\d{2}-\d{2})-[a-z0-9]+(?:-[a-z0-9]+)*"
+)
 
 # Generic words that do not identify a task on their own. A candidate match
 # requires every remaining token of the task id to appear in the DEF id.
@@ -182,6 +185,7 @@ def _parse_tracking_item(path: Path) -> dict | None:
         "state": state,
         "raw_state": frontmatter.get("state", ""),
         "title": frontmatter.get("title", ""),
+        "date": frontmatter.get("date", ""),
         "fields": fields,
         "body": body,
         "path": path,
@@ -213,6 +217,7 @@ def load_deferred(root: Path) -> dict:
             "id": item["id"],
             "title": item["title"],
             "state": item["state"],
+            "date": item["date"],
             "fields": item["fields"],
         }
         for item in all_items
@@ -441,8 +446,10 @@ def load_issues(root: Path) -> tuple[list, str | None]:
         return [], str(exc)[:200]
 
 
-def _age_days(def_id: str, now: dt.datetime) -> float | None:
-    match = re.match(r"DEF-(\d{4})-(\d{2})-(\d{2})-", def_id)
+def _age_days(date_text: str, now: dt.datetime) -> float | None:
+    if not date_text:
+        return None
+    match = re.match(r"(\d{4})-(\d{2})-(\d{2})", str(date_text).strip())
     if not match:
         return None
     try:
@@ -685,7 +692,7 @@ def scan_backlog(
                 "title": item["title"],
                 "state": item["state"],
                 "link_state": item["link_state"],
-                "age_days": _age_days(item["id"], now),
+                "age_days": _age_days(item.get("date"), now),
                 "linked_tasks": item.get("linked_tasks") or [],
             }
             for item in items
