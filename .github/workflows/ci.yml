@@ -286,16 +286,23 @@ jobs:
       - name: Build test DLL
         run: cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
 
+      # Debug setup DLL for the developer bundle. It keeps its own invocation:
+      # combining flex-odbc-setup with the harness/perf/sample/client-simulator
+      # build was investigated and rejected (CI033) because cargo feature
+      # unification pulls flex-odbc's driver-exports, sdk-internals,
+      # test-seams, and test-trust-roots into the setup DLL, changing its
+      # exports from ConfigDSN/ConfigDSNW to the full ODBC ABI.
+      - name: Build debug setup DLL
+        run: cargo build -p flex-odbc-setup
+
       # The crate's bins are the harness, the mock sidecar, and the stub setup
       # provider; the Rust sample sidecar and client simulator ship in the
-      # debug artifact for the sample and E2E jobs. The debug setup DLL for
-      # the developer bundle joins the same invocation (CI033). ADR 0016
-      # decision 6: build the benchmark crate in the same invocation so all
-      # packages share one feature union and the tonic/tokio stack compiles
-      # once. The client simulator adds only sdk-internals to the harness's
-      # feature set.
-      - name: Build debug setup package, test-harness, perf benchmark, Rust sample sidecar, and client simulator
-        run: cargo build -p flex-odbc-setup -p flex-odbc-test-harness -p flex-odbc-perf -p flex-odbc-rust-sample -p client-simulator
+      # debug artifact for the sample and E2E jobs. ADR 0016 decision 6: build
+      # the benchmark crate in the same invocation so all packages share one
+      # feature union and the tonic/tokio stack compiles once. The client
+      # simulator adds only sdk-internals to the harness's feature set.
+      - name: Build test-harness, perf benchmark, Rust sample sidecar, and client simulator
+        run: cargo build -p flex-odbc-test-harness -p flex-odbc-perf -p flex-odbc-rust-sample -p client-simulator
 
       # The Driver Manager call tracer ships in the debug artifact for the
       # developer bundle; tools/dm-proxy is a standalone workspace.
