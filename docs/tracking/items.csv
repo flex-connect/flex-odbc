@@ -3,7 +3,6 @@ WFL116-backlog-dashboard-category-id-scan,issue,open,workflow,low,S,2027-01-01,b
 ARC037-odbc-function-five-layer-edits,grooming,deferred,architecture,medium,L,2026-12-27,each ODBC function forces edits across five layers and three languages,,,PT-22,2026-12-31
 TST019-process-global-test-state,grooming,deferred,testing,medium,M,2026-12-27,"process-global test state forces single-threaded, flaky tests",,,PT-30,2026-12-31
 WFL102-token-opt-per-invocation-reasoning,def,deferred,workflow,low,S,2026-12-26,`CLAUDE_CODE_DISABLE_THINKING=1` trial on the `triage`/`pr-followup` labels waits for per-model usage data and preset verification,,,,2026-12-27
-WFL104-token-opt-usage-open-questions,def,deferred,workflow,low,S,2026-12-26,"token-optimization open questions 1-3, 9, and 10 wait for a week of per-model usage data",,,,2026-12-27
 CI001-ci-docs-only-rust-read,issue,resolved,ci,high,M,2026-12-31,ci.yml docs-only classification ignores Rust-read docs,,#1187,,2026-12-31
 TST017-dm-truncated-transport-endpoint,issue,resolved,testing,high,S,2026-12-29,Flaky ABI tests DM tier registers a truncated TransportEndpoint from a partial sidecar listening line,,#1101,,2026-12-29
 WFL034-delivery-guard-catchup-merges,issue,resolved,workflow,high,M,2026-12-29,"runner delivery guard and conflict repair fail on catch-up merges, behind branches, and denied git merge",,#1072,,2026-12-29
@@ -196,6 +195,7 @@ WIR011-samples-ignore-max-bytes,issue,resolved,wire,low,M,2026-12-27,Rust/C#/Jav
 WIR012-wire-capabilities-rule-drift,grooming,resolved,wire,low,S,2026-12-27,wire-capabilities rule drift,,,,2026-12-30
 WFL101-token-opt-compaction-window,def,resolved,workflow,low,S,2026-12-26,compaction window 256000 -> 192000/160000 decision waits for a week of per-model usage data,,,,2027-01-01
 WFL103-token-opt-soft-maxturns,def,resolved,workflow,low,S,2026-12-26,soft `maxTurns` cap on `task-coder`/`task-tester` waits for CLI frontmatter support verification,,,,2026-12-30
+WFL104-token-opt-usage-open-questions,def,resolved,workflow,low,S,2026-12-26,"token-optimization open questions 1-3, 9, and 10 wait for a week of per-model usage data",,,,2027-01-01
 SEC046-browse-connect-pwd-residual,def,resolved,security,low,S,2026-12-24,"`browse_connect` still sends `PWD`, `ApiKey`, and `AccessToken` in `in_connection_string`",,#1166,,2026-12-31
 CMP034-remove-transport-max-call-ms,issue,resolved,compliance,,,2026-12-30,Remove the TransportMaxCallMs backstop; the ODBC attribute is the only deadline,,,,2026-12-30
 DOC107-roadmap-phase-12-drift,grooming,resolved,docs,,,2026-12-27,roadmap Phase 12 drift,,,,2026-12-27
