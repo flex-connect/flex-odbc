@@ -1,8 +1,8 @@
 ---
 id: WFL117-coder-tester-reviewer-mailbox
 kind: issue
-state: open
-status_text: open (2027-01-01)
+state: resolved
+status_text: resolved (2027-01-02, per-task mailbox folder, message format, runner claim/done lifecycle, briefs, docs, and selftests)
 title: coder, tester, and reviewer exchange messages through the architect's context; use a file-based per-task mailbox instead
 date: 2027-01-01
 track: workflow
@@ -13,7 +13,7 @@ evidence: `docs/developer/ai-assisted-development.md:416-421`, `.claude/agents/t
 action: define a per-task mailbox folder and message file format; update the architect, coder, tester, and reviewer agent docs and briefs; have the runner create and clean the folder; measure architect prompt tokens per task before and after from usage-model logs.
 summary: define a per-task mailbox folder and structured message files so tester-coder and coder-reviewer exchanges are not pasted through the architect; keep the architect checkpoint, fixture-revision rules, and 3-round limit; the reviewer tags each finding with severity, size, and file:line and never applies fixes; the architect decides who fixes each finding and records that in the mailbox; measure architect prompt tokens before and after.
 source: operator note (2027-01-01)
-updated: 2027-01-01
+updated: 2027-01-02
 ---
 
 - Function: workflow
@@ -56,3 +56,28 @@ updated: 2027-01-01
   re-review.
 - Non-goal: true peer-to-peer messaging (the Claude Code experimental agent
   teams mode), because it would bypass the architect checkpoint.
+- Resolved (2027-01-02): defined the per-task mailbox
+  `.local/queue/tasks/<id>/msgs/` and the structured message format (`from`,
+  `to`, `type`: `spec-defect` | `revision` | `finding` | `fix`, `refs`
+  `file:line` and `commit:<sha>`, `severity` and `size`: `trivial` | `small` |
+  `normal` on findings) in `docs/developer/ai-assisted-development.md` §5.1
+  and `docs/developer/agent-briefs.md`. Added `Get-TaskMailboxDirectory`,
+  `Initialize-TaskMailbox`, and `Clear-TaskMailbox` to
+  `scripts/queue-runner/queue-store.ps1`; the runner creates the folder at
+  claim (`scripts/queue-runner.ps1`) and removes it at done
+  (`scripts/queue-runner/delivery.ps1`). Added the mailbox instructions and
+  the reviewer-fix ownership rule to `Build-ArchitectBrief` and
+  `Build-ArchitectRepairBrief` in `scripts/queue-runner/briefs.ps1` and to
+  the Tester, Coder, and Reviewer brief templates. Added selftests
+  `mailbox-folder`, `mailbox-brief`, and `mailbox-docs` in
+  `scripts/queue-runner/selftest.ps1`; the D3 gate is green.
+- Measurement (2027-01-02): before, from the WFL104 usage-model analysis for
+  Dec 28-31, the main agent (architect) used 69.1% of prompt tokens (1,064M
+  usage-total vs 3,298M usage-model prompt tokens). After: not yet measurable
+  because no task has run under the mailbox workflow; measure architect prompt
+  tokens per task from `usage-model` logs after the first tasks run under it.
+- Operator follow-up: apply the intended agent-doc text under
+  `.claude/agents/` recorded in the task notes, and allow `task-reviewer`
+  mailbox writes in `.claude/hooks/block-reviewer-writes.mjs` (it currently
+  denies all `Write`/`Edit` and file-writing cmdlets for `task-reviewer`; the
+  lane cannot touch `.claude/`).
