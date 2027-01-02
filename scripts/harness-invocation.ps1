@@ -119,7 +119,14 @@ function Invoke-Process {
     $process.StartInfo = $startInfo
     [void]$process.Start()
     if ($PidFile) {
-        [System.IO.File]::WriteAllText($PidFile, [string]$process.Id)
+        try {
+            [System.IO.File]::WriteAllText($PidFile, [string]$process.Id)
+        } catch {
+            try { $process.Kill($true) } catch { }
+            try { $process.WaitForExit() } catch { }
+            $process.Dispose()
+            throw
+        }
     }
     # Drain both pipes concurrently so a large stream cannot block the child,
     # then write stdout followed by stderr to the one log file.

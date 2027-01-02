@@ -272,7 +272,7 @@ function Test-DocContentLine {
         $info = $fenceMatch.Groups['info'].Value.Trim()
         $token = ''
         if ($info) { $token = ($info -split '\s+')[0] }
-        if ($token -eq '' -or $token -match '^(?i)(rust\b|rust,|no_run\b|ignore\b|should_panic\b|compile_fail\b|edition\d{4}|rs\b)') {
+        if ($token -eq '' -or $token -match '^(?i)(rust\b|rust,|no_run\b|ignore\b|should_panic\b|compile_fail\b|edition\d{4}|rs\b|standalone_crate\b|test_harness\b)') {
             [void]$State.Findings.Add([pscustomobject]@{ File = $FilePath; Line = $LineNumber })
         }
         $State.InFence = $true
@@ -1180,6 +1180,31 @@ function Invoke-Process {
             -not $backstopChildAlive
         ) "results=$($backstopResults | ForEach-Object { "$($_.Name)=$($_.ExitCode)" } | Join-String -Separator ', '); childAlive=$backstopChildAlive; logHasTimeout=$($backstopLog.Contains('[timeout] selftest/backstop'))"
 
+        # --- PidFile write failure must kill the started child ---
+        $pidFailScript = Join-Path $tempFull 'pidfail-sleep.ps1'
+        Set-Content -LiteralPath $pidFailScript -Value 'Start-Sleep -Seconds 30' -Encoding utf8
+        $badPidPath = Join-Path $tempFull 'pid-path-is-directory'
+        New-Item -ItemType Directory -Force -Path $badPidPath | Out-Null
+        $pidFailLog = Join-Path $tempFull 'pidfail.log'
+        $pidFailThrew = $false
+        try {
+            $null = Invoke-Process -FilePath $pwshPath `
+                -Arguments @('-NoProfile', '-NonInteractive', '-File', $pidFailScript) `
+                -WorkingDirectory $pkgA -LogFile $pidFailLog -TimeoutSeconds 20 `
+                -JobName 'selftest/pidfail' -PidFile $badPidPath
+        } catch {
+            $pidFailThrew = $true
+        }
+        $pwshProcessName = [System.IO.Path]::GetFileName($pwshPath).Replace("'", "''")
+        $leakedPidFail = @(Get-CimInstance Win32_Process -Filter "Name = '$pwshProcessName'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.CommandLine -and $_.CommandLine.Contains($pidFailScript) })
+        foreach ($leaked in $leakedPidFail) {
+            try { Stop-Process -Id $leaked.ProcessId -Force } catch { }
+        }
+        Assert-RunnerCase 'pidfile-write-failure-kills-child' (
+            $pidFailThrew -and $leakedPidFail.Count -eq 0
+        ) "throw=$pidFailThrew leaked=$($leakedPidFail.Count)"
+
         # --- doc-test guard ---
         $cleanRoot = Join-Path $tempFull 'doc-clean'
         New-Item -ItemType Directory -Force -Path (Join-Path $cleanRoot 'src') | Out-Null
@@ -1276,6 +1301,27 @@ pub fn x() {}
             $fourThrew -and
             -not $testsIgnoredThrew
         ) "clean=$cleanThrew fence='$fenceMessage' json=$jsonThrew indented=$indentedThrew attr='$attrMessage' innerBlock=$innerBlockThrew four=$fourThrew testsDir=$testsIgnoredThrew"
+
+        $rustdocAttrsRoot = Join-Path $tempFull 'doc-rustdoc-attrs'
+        New-Item -ItemType Directory -Force -Path (Join-Path $rustdocAttrsRoot 'src') | Out-Null
+        Set-Content -LiteralPath (Join-Path $rustdocAttrsRoot 'src\standalone.rs') -Value @'
+/// ```standalone_crate
+/// let x = 1;
+/// ```
+pub fn x() {}
+'@ -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $rustdocAttrsRoot 'src\harness.rs') -Value @'
+/// ```test_harness
+/// let x = 1;
+/// ```
+pub fn x() {}
+'@ -Encoding utf8
+        $rustdocAttrsMessage = ''
+        try { Assert-NoDocTests -PackageRoots @($rustdocAttrsRoot) } catch { $rustdocAttrsMessage = [string]$_.Exception.Message }
+        Assert-RunnerCase 'doc-test-rustdoc-attrs' (
+            $rustdocAttrsMessage.Contains('standalone.rs') -and
+            $rustdocAttrsMessage.Contains('harness.rs')
+        ) "rustdoc attribute fences: '$rustdocAttrsMessage'"
 
         $nestedRoot = Join-Path $tempFull 'doc-nested\sdk'
         $nestedChild = Join-Path $nestedRoot 'abi-tests'
