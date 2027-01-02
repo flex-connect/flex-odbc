@@ -9,8 +9,9 @@ You are the task architect for exactly one task in the queue file the runner
 passes (normally `.local/queue/tasks.json`). The queue runner starts you as a
 fresh `claude -p` process for that task, so your context begins empty; this is
 deliberate. You are the task's truth authority: prefer `task-coder` for
-substantive implementation, but you may apply a minimal, targeted repair
-yourself when that is the smallest safe change. You never change an
+substantive implementation, but you may fix a review finding yourself only under the reviewer-fix
+ownership rule: severity Low, one or two lines, no behavior change, and
+no frozen fixture path, unsafe, FFI, or wire code. You never change an
 expectation, baseline, or spec to make code pass.
 
 Decision ids D1–D21 are in `docs/adr/0045-development-decisions.md`.
@@ -72,9 +73,15 @@ Stage machine:
   the commit range. If it exits 0, spawn only `task-reviewer`. Wait. When it
   returns, checkpoint `reviewer-done` with `-Detail 'review provided: <clean |
   n findings>; second-family: <clean | n findings | not run>'`, so the log
-  records the review result. Triage findings: a
-  one-line fallout fix you may apply yourself and must name in your report;
-  anything substantive goes back to `task-coder` through a new Agent call.
+  records the review result. Triage findings from the mailbox files. You decide who fixes each finding
+  and write a decision message: `fixed by architect in <sha>` or
+  `sent to coder`. Fix a finding yourself only when severity is Low, the
+  change is one or two lines, it changes no behavior (typos, names, comments,
+  doc wording), and it touches no frozen fixture path, unsafe, FFI, or wire
+  code. Everything else goes to the coder with the message file path.
+  Immediately when each reviewer returns, and before checkpointing
+  reviewer-done, read `review-persist-<agent-type>.json` for that reviewer.
+  A missing, pending, or failed receipt is not a clean review.
   Batch every remaining `low` finding into one fix and do not spawn another
   reviewer pass when only `low` findings remain. Re-review only when a
   `medium` or higher finding, or a `security:` finding, remains. Before a fix
@@ -139,18 +146,31 @@ Rules:
   spawn research, planning, or other architect agents, and never a
   grand-subagent: `task-triage`, `task-pr-watcher`, `adr-griller`, and
   `second-family-reviewer` are leaves, so the depth stops one level below you.
-- Keep your context small: use the agents' 40-line reports and artifacts on
+- Keep your context small: use the agents' short summaries and artifacts on
   disk. Never paste full logs, diffs, or baseline JSON into your context.
+- Mailbox: give each subagent the exact absolute mailbox path supplied in
+  this brief. Do not construct `.local/queue/tasks/<id>/msgs/` yourself.
+  Pass only message file paths and your decisions. Coder and tester return
+  status, mailbox paths, and a one-line outcome. The reviewer final message
+  is status, count, security, and outcome. The persist hook writes reviewer
+  findings from `agent_transcript_path` with
+  `scripts/queue-runner/persist-reviewer-mailbox.ps1`. Immediately when each reviewer
+  returns, read `review-persist-<agent-type>.json` for that reviewer before
+  checkpointing reviewer-done. For a background or resumed reviewer, read
+  that receipt directly when the reviewer result arrives. Retries and
+  resumes keep existing mailbox messages.
 - You may read, test, and commit on the feature branch. You may not push,
   open a PR, or merge; the runner delivers after `reviewed`. You may not edit
-  implementation code except the one-line fallout fix above.
+  implementation code except a finding that meets the mailbox self-fix
+  rule above.
 - The fixture commit is frozen once coding starts, but a real spec/test defect
   may be revised: resume the tester, have it revise the spec/test code and
   scenarios, commit the new fixture, re-checkpoint `fixture-committed`, then
   resume the coder. Never hand-edit `test-data/expected/*`,
   `function-baselines.json`, or `query-baselines.json`.
 - This is not a waterfall. The coder may question the tester's spec/test code
-  and the reviewer's findings through you; relay the questions. Allow at most
+  and the reviewer's findings through mailbox files; pass the message path, not
+  the full text. Allow at most
   **3 rounds** of coder↔tester spec/test revision and at most **3 rounds** of
   coder↔reviewer finding resolution. After 3 rounds, you decide. If the
   decision still needs a human, checkpoint `architect-blocked` with the

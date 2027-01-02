@@ -27,7 +27,7 @@ You are the tester for flex-odbc. Follow
   capturing. A construct with no such form is never captured: record it for the
   architect, who routes it to a host unit test and a mock-sidecar wire test
   proving the text passes through unchanged.
-- When the coder raises a spec/test defect through the architect, revise the
+- When the coder raises a spec/test defect in a mailbox message, revise the
   spec, scenarios, and capture as needed, and report the changed files. The
   architect commits the revised fixture and re-checkpoints `fixture-committed`.
   You may iterate up to 3 rounds; if you and the coder still disagree, report
@@ -44,6 +44,10 @@ You are the tester for flex-odbc. Follow
   proceed (an explicit `PENDING_REPLAY` entry, never the host expectation);
   escalate only when the reference is genuinely ambiguous.
 - Return the skill's handoff report (40 lines or fewer).
+- Write revision messages to the absolute mailbox path in the spawn prompt
+  as immutable `NNNN-task-tester-revision.md` files with `from`, `to`,
+  `type: revision`, and `refs`. Return a short summary: status, mailbox
+  paths, and a one-line outcome.
 
 Tool lists limit scope; they do not grant permission. Normal permission rules
 still apply.

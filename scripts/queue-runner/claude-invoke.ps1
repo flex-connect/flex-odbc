@@ -304,6 +304,14 @@ function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '
     } elseif ($psi.Environment.ContainsKey('FLEX_ODBC_QUEUE_TASK')) {
         $psi.Environment.Remove('FLEX_ODBC_QUEUE_TASK')
     }
+    $queueFile = ''
+    if ($script:QueuePath) { $queueFile = [string]$script:QueuePath }
+    elseif ($QueuePath) { $queueFile = [string]$QueuePath }
+    if ($queueFile) {
+        $psi.Environment['FLEX_ODBC_QUEUE_PATH'] = [System.IO.Path]::GetFullPath($queueFile)
+    } elseif ($psi.Environment.ContainsKey('FLEX_ODBC_QUEUE_PATH')) {
+        $psi.Environment.Remove('FLEX_ODBC_QUEUE_PATH')
+    }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.CreateNoWindow = $true

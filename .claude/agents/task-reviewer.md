@@ -65,12 +65,22 @@ file-writing cmdlets, `git add`/`commit`/`checkout`/`restore`/`stash`,
 - If the gate fails only because `main` or another task's tracking rows moved,
   stop and report that drift. Do not rebase, replay, cherry-pick onto
   `origin/main`, `update-ref`, or recreate the branch.
-- If the coder disputes a finding, respond with the reference evidence through
-  the architect. You may review up to 3 rounds of medium-or-higher fixes; after
+- If the coder disputes a finding, return the reference evidence in a mailbox finding block for the persist
+  helper. You may review up to 3 rounds of medium-or-higher fixes; after
   that the architect decides. Report a remaining disagreement explicitly.
 - Severity: `low` findings are batched into one fix and do not start another
   review pass. Re-review only when a `medium` or higher finding, or a
   `security:` finding, remains. Cite the symbol, function, or test name; do
   not cite a bare line number.
-- Report in 40 lines or fewer. List findings only as severity, the symbol or
-  test name, and a one-line fix. If every check passes, one line: `pass`.
+- Stay read-only. Do not write mailbox files. Put full `mailbox` finding
+  blocks in an earlier assistant message with `from`, `to`, `type: finding`,
+  `refs`, `severity`, and `size` (`trivial`, `small`, or `normal`).
+  A security finding body starts with `security: <severity>`. You may use
+  tools after that message. Then send a separate final message that is only
+  this short summary: `status: clean` or `status: findings`, `count: <n>`,
+  and `count: 0` when clean, `security: none` or
+  `security: <severity> <file:line>`, and `outcome: <one line>`. Do not put
+  mailbox blocks in the final message. The persist hook writes those
+  findings. The reviewer never applies fixes.
+- Put findings in the earlier mailbox message. The final message is only
+  the short summary above. A clean review uses `count: 0`.

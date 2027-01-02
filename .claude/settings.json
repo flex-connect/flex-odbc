@@ -243,6 +243,21 @@
             "timeout": 30
           }
         ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh",
+            "args": [
+              "-NoProfile",
+              "-File",
+              "${CLAUDE_PROJECT_DIR}/scripts/queue-runner/alert-reviewer-mailbox-hook.ps1"
+            ],
+            "timeout": 15
+          }
+        ]
       }
     ],
     "Stop": [
@@ -252,6 +267,40 @@
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/cargo-check-changed-crates.mjs\"",
             "timeout": 600
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "matcher": "task-reviewer|second-family-reviewer",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh",
+            "args": [
+              "-NoProfile",
+              "-File",
+              "${CLAUDE_PROJECT_DIR}/scripts/queue-runner/persist-reviewer-mailbox-hook.ps1"
+            ],
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "matcher": "task-reviewer|second-family-reviewer",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh",
+            "args": [
+              "-NoProfile",
+              "-File",
+              "${CLAUDE_PROJECT_DIR}/scripts/queue-runner/persist-reviewer-mailbox-hook.ps1"
+            ],
+            "timeout": 30
           }
         ]
       }

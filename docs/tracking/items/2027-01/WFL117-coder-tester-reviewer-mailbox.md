@@ -2,7 +2,7 @@
 id: WFL117-coder-tester-reviewer-mailbox
 kind: issue
 state: open
-status_text: open (2027-01-01)
+status_text: open (2027-01-02, mailbox runner and docs landed in PR #1236; after measurement still open; deferred follow-ups moved to WFL118)
 title: coder, tester, and reviewer exchange messages through the architect's context; use a file-based per-task mailbox instead
 date: 2027-01-01
 track: workflow
@@ -13,7 +13,7 @@ evidence: `docs/developer/ai-assisted-development.md:416-421`, `.claude/agents/t
 action: define a per-task mailbox folder and message file format; update the architect, coder, tester, and reviewer agent docs and briefs; have the runner create and clean the folder; measure architect prompt tokens per task before and after from usage-model logs.
 summary: define a per-task mailbox folder and structured message files so tester-coder and coder-reviewer exchanges are not pasted through the architect; keep the architect checkpoint, fixture-revision rules, and 3-round limit; the reviewer tags each finding with severity, size, and file:line and never applies fixes; the architect decides who fixes each finding and records that in the mailbox; measure architect prompt tokens before and after.
 source: operator note (2027-01-01)
-updated: 2027-01-01
+updated: 2027-01-02
 ---
 
 - Function: workflow
@@ -56,3 +56,30 @@ updated: 2027-01-01
   re-review.
 - Non-goal: true peer-to-peer messaging (the Claude Code experimental agent
   teams mode), because it would bypass the architect checkpoint.
+- PR: #1236
+- Progress (2027-01-02): defined the per-task mailbox
+  `.local/queue/tasks/<id>/msgs/` and the structured message format (`from`,
+  `to`, `type`: `spec-defect` | `revision` | `finding` | `fix` | `decision`,
+  `refs` `file:line` and `commit:<sha>`, `severity` and `size`: `trivial` |
+  `small` | `normal` on findings) in `docs/developer/ai-assisted-development.md`
+  §5.1 and `docs/developer/agent-briefs.md`. Added mailbox helpers to
+  `scripts/queue-runner/queue-store.ps1`; the runner creates the folder at
+  claim and removes it at done. Retries and resumes keep messages. Reviewer
+  findings persist through `scripts/queue-runner/persist-reviewer-mailbox.ps1` so the
+  reviewer stays read-only. Briefs carry the mailbox instructions and the
+  reviewer-fix ownership rule. Selftests cover folder lifecycle, persist
+  allow/deny, briefs, and docs. The item stays open: `.claude/agents/` and
+  the persist hook are operator-only, and the after measurement has not run.
+- Measurement (2027-01-02): before, from the WFL104 usage-model analysis for
+  Dec 28-31, the main agent (architect) used 69.1% of prompt tokens (1,064M
+  usage-total vs 3,298M usage-model prompt tokens). That 69.1% figure is the
+  before baseline only. After: not yet measurable because no task has run
+  under the mailbox workflow; measure architect prompt tokens per task from
+  `usage-model` logs after the first tasks run under it.
+- Follow-up: take the after measurement from `usage-model` logs after the
+  first tasks run under the mailbox workflow and compare the architect
+  prompt-token share against the 69.1% baseline (Dec 28-31, 1,064M of
+  3,298M).
+- Operator follow-up: the mailbox agent docs and hooks are applied. Keep
+  `block-reviewer-writes.mjs` denying reviewer writes.
+- Related: WFL118 holds the deferred mailbox follow-ups.

@@ -3439,6 +3439,116 @@ function Invoke-ToolingSelfTests {
     }
     Write-Host 'PASS task-log-path'
 
+    # --- mailbox-folder ----------------------------------------------------
+    $mailboxTemp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-mailbox-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $mailboxTemp | Out-Null
+    $savedMailboxQueuePath = $script:QueuePath
+    try {
+        $script:QueuePath = Join-Path $mailboxTemp 'tasks.json'
+        $expectedMailbox = [System.IO.Path]::GetFullPath((Join-Path $mailboxTemp 'tasks\task-x\msgs'))
+        Assert-TlEqual (Get-TaskMailboxDirectory 'task-x') $expectedMailbox 'mailbox-folder' 'Get-TaskMailboxDirectory returns the absolute per-task msgs folder'
+        Assert-TlTrue ([System.IO.Path]::IsPathRooted((Get-TaskMailboxDirectory 'task-x'))) 'mailbox-folder' 'the mailbox path is absolute'
+        Assert-TlEqual (Get-TaskMailboxDirectory '') '' 'mailbox-folder' 'an empty task id has no mailbox folder'
+        foreach ($dotId in @('.', '..', '...')) {
+            Assert-TlEqual (Get-TaskMailboxDirectory $dotId) '' 'mailbox-folder' ("the all-dots task id '$dotId' has no mailbox folder")
+        }
+        $slashId = Get-TaskMailboxDirectory 'fix/a b'
+        $plainId = Get-TaskMailboxDirectory 'fix-a-b'
+        Assert-TlTrue ($slashId -ne $plainId) 'mailbox-folder' 'sanitized ids that collide as log ids get distinct mailbox folders'
+        Assert-TlTrue ($slashId -match [regex]::Escape((Get-TaskMailboxId 'fix/a b'))) 'mailbox-folder' 'a changed task id uses the mailbox id suffix'
+        $initPath = Initialize-TaskMailbox 'task-x'
+        Assert-TlEqual $initPath $expectedMailbox 'mailbox-folder' 'Initialize-TaskMailbox returns the msgs folder'
+        Assert-TlTrue (Test-Path -LiteralPath $initPath) 'mailbox-folder' 'Initialize-TaskMailbox creates the msgs folder'
+        $staleFile = Join-Path $initPath 'stale-msg.md'
+        Set-Content -LiteralPath $staleFile -Value 'stale' -Encoding utf8
+        Initialize-TaskMailbox 'task-x' | Out-Null
+        Assert-TlTrue (Test-Path -LiteralPath $staleFile) 'mailbox-folder' 'a second Initialize-TaskMailbox keeps messages for retry and resume'
+        Initialize-TaskMailbox 'task-x' -Fresh | Out-Null
+        Assert-TlTrue (-not (Test-Path -LiteralPath $staleFile)) 'mailbox-folder' 'Initialize-TaskMailbox -Fresh clears leftovers on a first claim'
+        $msgPath = Write-TaskMailboxMessage -TaskId 'task-x' -From 'task-coder' -To 'task-tester' -Type 'spec-defect' -Refs 'spec.md:1 commit:abc' -Body 'need a revision'
+        Assert-TlTrue (Test-Path -LiteralPath $msgPath) 'mailbox-folder' 'Write-TaskMailboxMessage creates an immutable message file'
+        Assert-TlTrue ((Split-Path -Leaf $msgPath) -eq '0001-task-coder-spec-defect.md') 'mailbox-folder' 'the first message uses the immutable NNNN-from-type name'
+        $msgPath2 = Write-TaskMailboxMessage -TaskId 'task-x' -From 'task-tester' -To 'task-coder' -Type 'revision' -Refs 'spec.md:1 commit:def' -Body 'revised'
+        Assert-TlTrue ((Split-Path -Leaf $msgPath2) -eq '0002-task-tester-revision.md') 'mailbox-folder' 'the next message gets the next sequence number'
+        $parsed = ConvertFrom-TaskMailboxMessage $msgPath
+        Assert-TlEqual $parsed.type 'spec-defect' 'mailbox-folder' 'ConvertFrom-TaskMailboxMessage reads the type field'
+        $decisionPath = Write-TaskMailboxMessage -TaskId 'task-x' -From 'task-architect' -To 'task-coder' -Type 'decision' -Refs $msgPath -Body 'sent to coder'
+        Assert-TlTrue ((Split-Path -Leaf $decisionPath) -eq '0003-task-architect-decision.md') 'mailbox-folder' 'a decision message uses the decision type'
+        $findingReport = @(
+            '```mailbox'
+            'from: task-reviewer'
+            'to: task-architect'
+            'type: finding'
+            'refs: sdk/src/lib.rs:12 commit:abc1234'
+            'severity: low'
+            'size: trivial'
+            ''
+            'rename the local'
+            '```'
+        ) -join "`n"
+        $persisted = @(Save-ReviewerMailboxFindings -TaskId 'task-x' -Report $findingReport)
+        Assert-TlEqual $persisted.Count 1 'mailbox-folder' 'Save-ReviewerMailboxFindings writes one finding file'
+        Assert-TlTrue (Test-Path -LiteralPath $persisted[0]) 'mailbox-folder' 'the persisted finding file exists'
+        $denied = $false
+        try { [void](Save-ReviewerMailboxFindings -TaskId '..' -Report $findingReport) } catch { $denied = $true }
+        Assert-TlTrue $denied 'mailbox-folder' 'Save-ReviewerMailboxFindings denies an unsafe task id'
+        $clean = @(Save-ReviewerMailboxFindings -TaskId 'task-x' -Report 'no mailbox block')
+        Assert-TlEqual $clean.Count 0 'mailbox-folder' 'Save-ReviewerMailboxFindings returns empty for a clean review'
+        $again = @(Save-ReviewerMailboxFindings -TaskId 'task-x' -Report $findingReport)
+        Assert-TlEqual $again.Count 1 'mailbox-folder' 'a repeated persist does not duplicate the same finding'
+        Assert-TlEqual $again[0] $persisted[0] 'mailbox-folder' 'a repeated persist returns the existing finding path'
+        $omittedFrom = @(
+            '```mailbox'
+            'to: task-architect'
+            'type: finding'
+            'refs: sdk/src/lib.rs:18 commit:abc1234'
+            'severity: low'
+            'size: trivial'
+            ''
+            'rename the other local'
+            '```'
+        ) -join "`n"
+        $omitted = @(Save-ReviewerMailboxFindings -TaskId 'task-x' -Report $omittedFrom)
+        $omittedAgain = @(Save-ReviewerMailboxFindings -TaskId 'task-x' -Report $omittedFrom)
+        Assert-TlEqual $omitted.Count 1 'mailbox-folder' 'a finding that omits from is persisted once'
+        Assert-TlEqual $omittedAgain.Count 1 'mailbox-folder' 'a repeated persist of a finding that omits from does not duplicate it'
+        Assert-TlEqual $omittedAgain[0] $omitted[0] 'mailbox-folder' 'the omitted-from persist returns the existing finding path'
+        $unclosed = $false
+        try { [void](Save-ReviewerMailboxFindings -TaskId 'task-x' -Report ('```mailbox' + "`n" + 'type: finding')) } catch { $unclosed = $true }
+        Assert-TlTrue $unclosed 'mailbox-folder' 'an unclosed mailbox fence is malformed'
+        $denied = $false
+        $coderFinding = "from: task-coder`nto: task-architect`ntype: finding`nrefs: a:1`nseverity: low`nsize: trivial`n`nno"
+        $coderReport = '```mailbox' + "`n" + $coderFinding + "`n" + '```'
+        try { [void](Save-ReviewerMailboxFindings -TaskId 'task-x' -Report $coderReport) } catch { $denied = $true }
+        Assert-TlTrue $denied 'mailbox-folder' 'Save-ReviewerMailboxFindings denies a finding that is not from the reviewer'
+        $clearedTaskDir = Split-Path -Parent (Get-TaskMailboxDirectory 'task-x')
+        Clear-TaskMailbox 'task-x'
+        Assert-TlTrue (-not (Test-Path -LiteralPath $clearedTaskDir)) 'mailbox-folder' 'Clear-TaskMailbox removes the per-task folder'
+        Assert-TlTrue (Test-Path -LiteralPath $mailboxTemp) 'mailbox-folder' 'Clear-TaskMailbox leaves the queue directory intact'
+        Set-Content -LiteralPath $script:QueuePath -Value '{}' -Encoding utf8
+        Clear-TaskMailbox '..'
+        Assert-TlTrue (Test-Path -LiteralPath $mailboxTemp) 'mailbox-folder' "Clear-TaskMailbox '..' leaves the queue directory intact"
+        Assert-TlTrue (Test-Path -LiteralPath $script:QueuePath) 'mailbox-folder' "Clear-TaskMailbox '..' leaves the queue file intact"
+        $hook = Join-Path $script:RepoRoot '.claude\hooks\block-reviewer-writes.mjs'
+        $denyPayload = '{"agent_type":"task-reviewer","tool_name":"Write","tool_input":{"file_path":"mailbox.md","content":"x"}}'
+        $denyPayload | & node $hook | Out-Null
+        Assert-TlTrue ($LASTEXITCODE -eq 2) 'mailbox-folder' 'the reviewer write hook denies Write'
+        $allowPayload = '{"agent_type":"task-coder","tool_name":"Write","tool_input":{"file_path":"mailbox.md","content":"x"}}'
+        $allowPayload | & node $hook | Out-Null
+        Assert-TlTrue ($LASTEXITCODE -eq 0) 'mailbox-folder' 'the reviewer write hook allows a non-reviewer Write'
+    } finally {
+        $script:QueuePath = $savedMailboxQueuePath
+        Remove-Item -LiteralPath $mailboxTemp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    # The helpers above are covered directly. The runner call sites are not
+    # hermetically tested: Initialize-TaskMailbox at claim
+    # (scripts/queue-runner.ps1, the claim path after the queue lock) and
+    # Clear-TaskMailbox at done (scripts/queue-runner/delivery.ps1, the merged
+    # delivery path) run only inside the full runner/delivery loops. Verifying
+    # them would need those loops to run end to end, so this gap is documented
+    # rather than asserted on source text.
+    Write-Host 'PASS mailbox-folder'
+
     # --- log-format ---------------------------------------------------------
     $expectedLog = "14:02:32 " + 'architect'.PadRight(9) + ": start - start"
     Assert-TlEqual (Format-LogLine 'architect' 'start' 'start' '14:02:32') $expectedLog 'log-format' 'the log4j line shape is stable'
@@ -4220,6 +4330,586 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue (-not (Test-ReviewNeedsRereview @('', '   '))) 'empty-no-rereview' 'empty findings do not need re-review'
     Assert-TlTrue (Test-ReviewNeedsRereview @('unclassified finding')) 'unknown-needs-rereview' 'an unknown severity still needs re-review'
     Write-Host 'PASS architect-brief-fixture-revision'
+
+    # --- mailbox-brief -----------------------------------------------------
+    # The architect brief and the repair brief point at the per-task mailbox
+    # and state the message format, reviewer-fix ownership, and self-fix limits.
+    $mailboxBriefQueue = Join-Path ([System.IO.Path]::GetTempPath()) 'flex-odbc-brief-tasks.json'
+    $mailboxBrief = Build-ArchitectBrief $briefTask $mailboxBriefQueue 1
+    Assert-TlTrue ($mailboxBrief -match 'tasks[\\/][^\\/\s''"]+[\\/]msgs') 'mailbox-brief' 'the brief names the per-task mailbox folder'
+    foreach ($field in @('from', 'to', 'type', 'refs', 'size')) {
+        Assert-TlTrue ($mailboxBrief -match ('\b' + $field + '\b')) 'mailbox-brief' ("the brief names the message field $field")
+    }
+    foreach ($kind in @('spec-defect', 'revision', 'finding', 'fix', 'decision')) {
+        Assert-TlTrue ($mailboxBrief -match $kind) 'mailbox-brief' ("the brief names message type $kind")
+    }
+    Assert-TlTrue ($mailboxBrief -match '(?i)absolute') 'mailbox-brief' 'the brief names the absolute mailbox path'
+    Assert-TlTrue ($mailboxBrief -match 'persist-reviewer-mailbox') 'mailbox-brief' 'the brief names the reviewer persist helper'
+    Assert-TlTrue ($mailboxBrief -match '(?i)short return summary') 'mailbox-brief' 'the brief requires a short return summary'
+    foreach ($size in @('trivial', 'small', 'normal')) {
+        Assert-TlTrue ($mailboxBrief -match ('\b' + $size + '\b')) 'mailbox-brief' ("the brief names finding size $size")
+    }
+    Assert-TlTrue ($mailboxBrief -match '(?i)reviewer\b[^\n]{0,80}\bnever (applies|apply|makes|make|edits|edit|fixes|fix)') 'mailbox-brief' 'the brief says the reviewer never applies fixes'
+    Assert-TlTrue ($mailboxBrief -match '(?i)fixed by architect in') 'mailbox-brief' 'the brief uses fixed by architect in <sha>'
+    Assert-TlTrue ($mailboxBrief -match '(?i)sent to coder') 'mailbox-brief' 'the brief uses sent to coder'
+    Assert-TlTrue ($mailboxBrief -match '(?i)\bLow\b') 'mailbox-brief' 'the brief limits self-fix to Low severity'
+    Assert-TlTrue ($mailboxBrief -match '(?i)one[- ]or[- ]two[- ]line') 'mailbox-brief' 'the brief limits self-fix to a one- or two-line change'
+    Assert-TlTrue ($mailboxBrief -match '(?i)no behavior change|changes? no behavior') 'mailbox-brief' 'the brief limits self-fix to no behavior change'
+    Assert-TlTrue ($mailboxBrief -match '(?i)frozen (fixture|path)') 'mailbox-brief' 'the brief excludes frozen fixture paths from self-fix'
+    Assert-TlTrue ($mailboxBrief -match '(?i)\bunsafe\b') 'mailbox-brief' 'the brief excludes unsafe code from self-fix'
+    Assert-TlTrue ($mailboxBrief -match '(?i)\bFFI\b') 'mailbox-brief' 'the brief excludes FFI code from self-fix'
+    Assert-TlTrue ($mailboxBrief -match '(?i)\bwire\b') 'mailbox-brief' 'the brief excludes wire code from self-fix'
+    Assert-TlTrue ($mailboxBrief -match '(?i)3[- ]round') 'mailbox-brief' 'the brief keeps the 3-round limit'
+    $mailboxRepairBrief = Build-ArchitectRepairBrief $briefTask $mailboxBriefQueue 1
+    Assert-TlTrue ($mailboxRepairBrief -match 'tasks[\\/][^\\/\s''"]+[\\/]msgs') 'mailbox-brief' 'the repair brief names the per-task mailbox folder'
+    foreach ($field in @('from', 'to', 'type', 'refs', 'size')) {
+        Assert-TlTrue ($mailboxRepairBrief -match ('\b' + $field + '\b')) 'mailbox-brief' ("the repair brief names the message field $field")
+    }
+    foreach ($kind in @('spec-defect', 'revision', 'finding', 'fix')) {
+        Assert-TlTrue ($mailboxRepairBrief -match $kind) 'mailbox-brief' ("the repair brief names message type $kind")
+    }
+    foreach ($size in @('trivial', 'small', 'normal')) {
+        Assert-TlTrue ($mailboxRepairBrief -match ('\b' + $size + '\b')) 'mailbox-brief' ("the repair brief names finding size $size")
+    }
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)reviewer\b[^\n]{0,80}\bnever (applies|apply|makes|make|edits|edit|fixes|fix)') 'mailbox-brief' 'the repair brief says the reviewer never applies fixes'
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)fixed by architect in') 'mailbox-brief' 'the repair brief uses fixed by architect in <sha>'
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)sent to coder') 'mailbox-brief' 'the repair brief uses sent to coder'
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)\bLow\b') 'mailbox-brief' 'the repair brief limits self-fix to Low severity'
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)one[- ]or[- ]two[- ]line') 'mailbox-brief' 'the repair brief limits self-fix to a one- or two-line change'
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)no behavior change|changes? no behavior') 'mailbox-brief' 'the repair brief limits self-fix to no behavior change'
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)frozen (fixture|path)') 'mailbox-brief' 'the repair brief excludes frozen fixture paths from self-fix'
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)\bunsafe\b') 'mailbox-brief' 'the repair brief excludes unsafe code from self-fix'
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)\bFFI\b') 'mailbox-brief' 'the repair brief excludes FFI code from self-fix'
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)\bwire\b') 'mailbox-brief' 'the repair brief excludes wire code from self-fix'
+    Assert-TlTrue ($mailboxRepairBrief -match '(?i)3[- ]round') 'mailbox-brief' 'the repair brief keeps the 3-round limit'
+    $mailboxRecoveryBrief = Build-ArchitectRecoveryBrief $briefTask '' $mailboxBriefQueue
+    Assert-TlTrue ($mailboxRecoveryBrief -match 'tasks[\\/][^\\/\s''"]+[\\/]msgs') 'mailbox-brief' 'the recovery brief names the per-task mailbox folder'
+    foreach ($field in @('from', 'to', 'type')) {
+        Assert-TlTrue ($mailboxRecoveryBrief -match ('\b' + $field + '\b')) 'mailbox-brief' ("the recovery brief names the message field $field")
+    }
+    Assert-TlTrue ($mailboxRecoveryBrief -match '(?i)3[- ]round') 'mailbox-brief' 'the recovery brief keeps the 3-round limit'
+    $mailboxConflictBrief = Build-ArchitectConflictRepairBrief $briefTask '77' @('sdk/src/lib.rs') 'abc1234' '' $false $mailboxBriefQueue
+    Assert-TlTrue ($mailboxConflictBrief -match 'tasks[\\/][^\\/\s''"]+[\\/]msgs') 'mailbox-brief' 'the conflict repair brief names the per-task mailbox folder'
+    foreach ($field in @('from', 'to', 'type')) {
+        Assert-TlTrue ($mailboxConflictBrief -match ('\b' + $field + '\b')) 'mailbox-brief' ("the conflict repair brief names the message field $field")
+    }
+    Assert-TlTrue ($mailboxConflictBrief -match '(?i)3[- ]round') 'mailbox-brief' 'the conflict repair brief keeps the 3-round limit'
+    $savedBriefQueuePath = $script:QueuePath
+    try {
+        $script:QueuePath = ''
+        $noMailboxTask = [pscustomobject]@{
+            id = ''; title = 'brief'; goal = 'goal'; phase = 0
+            status = 'claimed'; stage = 'implemented'; attempts = 1; last_error = ''
+            touches = @('scripts/'); depends_on = @(); branch = 'fix/no-mailbox'
+            pr = $null; notes = ''
+        }
+        $noMailboxBriefs = @(
+            (Build-ArchitectBrief $noMailboxTask '' 1),
+            (Build-ArchitectRepairBrief $noMailboxTask '' 1),
+            (Build-ArchitectRecoveryBrief $noMailboxTask '' ''),
+            (Build-ArchitectConflictRepairBrief $noMailboxTask '77' @('sdk/src/lib.rs') 'abc1234' '' $false '')
+        )
+        foreach ($noMailboxBrief in $noMailboxBriefs) {
+            Assert-TlTrue ($noMailboxBrief -match 'no mailbox path is available') 'mailbox-brief' 'a brief with no mailbox says the path is unavailable'
+            Assert-TlTrue ($noMailboxBrief -match 'Do not invent or construct a mailbox path') 'mailbox-brief' 'a brief with no mailbox does not invent a path'
+            Assert-TlTrue ($noMailboxBrief -notmatch 'tasks[\\/][^\\/\s''"]+[\\/]msgs') 'mailbox-brief' 'a brief with no mailbox does not name a made-up mailbox folder'
+        }
+    } finally {
+        $script:QueuePath = $savedBriefQueuePath
+    }
+    Write-Host 'PASS mailbox-brief'
+
+    # --- mailbox-hook ------------------------------------------------------
+    $hookTemp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-mailbox-hook-' + [guid]::NewGuid().ToString('N'))
+    $primaryQueueDir = Join-Path $hookTemp 'primary\.local\queue'
+    $worktreeDir = Join-Path $hookTemp 'lane'
+    New-Item -ItemType Directory -Force -Path $primaryQueueDir | Out-Null
+    New-Item -ItemType Directory -Force -Path $worktreeDir | Out-Null
+    $primaryQueue = Join-Path $primaryQueueDir 'tasks.json'
+    Set-Content -LiteralPath $primaryQueue -Value '{}' -Encoding utf8
+    $savedHookQueue = $script:QueuePath
+    $savedTaskEnv = $env:FLEX_ODBC_QUEUE_TASK
+    $savedPathEnv = $env:FLEX_ODBC_QUEUE_PATH
+    try {
+        $script:QueuePath = $primaryQueue
+        $env:FLEX_ODBC_QUEUE_TASK = 'task-x'
+        $env:FLEX_ODBC_QUEUE_PATH = $primaryQueue
+        $findingBlock = @(
+            '```mailbox'
+            'from: task-reviewer'
+            'to: task-architect'
+            'type: finding'
+            'refs: sdk/src/lib.rs:12 commit:abc1234'
+            'severity: low'
+            'size: trivial'
+            ''
+            'rename the local'
+            '```'
+        ) -join "`n"
+        $summary = "status: findings`ncount: 1`nsecurity: none`noutcome: one low finding`nlow trivial sdk/src/lib.rs:12 rename"
+        $transcript = Join-Path $hookTemp 'agent-transcript.jsonl'
+        $rows = @(
+            (@{ type = 'user'; message = @{ role = 'user'; content = 'review round 1' } } | ConvertTo-Json -Compress)
+            (@{ type = 'assistant'; message = @{ role = 'assistant'; content = $findingBlock } } | ConvertTo-Json -Compress)
+            (@{ type = 'assistant'; message = @{ role = 'assistant'; content = $summary } } | ConvertTo-Json -Compress)
+        )
+        Set-Content -LiteralPath $transcript -Value $rows -Encoding utf8
+        $hookInput = @{
+            hook_event_name = 'SubagentStop'
+            agent_type = 'task-reviewer'
+            agent_id = 'rev1'
+            transcript_path = (Join-Path $hookTemp 'parent.jsonl')
+            agent_transcript_path = $transcript
+            last_assistant_message = $summary
+        } | ConvertTo-Json -Compress
+        $hookExe = (Get-Process -Id $PID).Path
+        $hookScript = Join-Path $script:RepoRoot 'scripts\queue-runner\persist-reviewer-mailbox-hook.ps1'
+        Push-Location $worktreeDir
+        try {
+            $hookInput | & $hookExe -NoProfile -File $hookScript | Out-Null
+            Assert-TlEqual $LASTEXITCODE 0 'mailbox-hook' 'the hook persists findings from the subagent transcript'
+        } finally {
+            Pop-Location
+        }
+        $primaryMailbox = Get-TaskMailboxDirectory 'task-x' $primaryQueue
+        $findingFiles = @(Get-ChildItem -LiteralPath $primaryMailbox -Filter '*-finding.md' -ErrorAction SilentlyContinue)
+        Assert-TlEqual $findingFiles.Count 1 'mailbox-hook' 'lane worktree saves the finding to the primary mailbox'
+        Assert-TlTrue (-not (Test-Path -LiteralPath (Join-Path $worktreeDir '.local\queue'))) 'mailbox-hook' 'the hook does not write a worktree mailbox'
+        $receipt = Read-ReviewerMailboxPersistReceipt 'task-x' $primaryQueue 'task-reviewer' 'rev1'
+        Assert-TlEqual $receipt.status 'findings' 'mailbox-hook' 'the persist receipt records findings'
+        Assert-TlEqual $receipt.agent_id 'rev1' 'mailbox-hook' 'the persist receipt is tied to the reviewer agent'
+        $hookInput | & $hookExe -NoProfile -File $hookScript | Out-Null
+        $findingFiles = @(Get-ChildItem -LiteralPath $primaryMailbox -Filter '*-finding.md' -ErrorAction SilentlyContinue)
+        Assert-TlEqual $findingFiles.Count 1 'mailbox-hook' 'a repeated hook run does not duplicate findings'
+
+        $cleanSummary = "status: clean`ncount: 0`nsecurity: none`noutcome: pass"
+        $cleanTranscript = Join-Path $hookTemp 'clean.jsonl'
+        Set-Content -LiteralPath $cleanTranscript -Encoding utf8 -Value @(
+            (@{ type = 'user'; message = @{ role = 'user'; content = 'review' } } | ConvertTo-Json -Compress)
+            (@{ type = 'assistant'; message = @{ role = 'assistant'; content = $cleanSummary } } | ConvertTo-Json -Compress)
+        )
+        $cleanInput = @{
+            hook_event_name = 'SubagentStop'
+            agent_type = 'task-reviewer'
+            agent_id = 'rev-clean'
+            agent_transcript_path = $cleanTranscript
+            last_assistant_message = $cleanSummary
+        } | ConvertTo-Json -Compress
+        $cleanInput | & $hookExe -NoProfile -File $hookScript | Out-Null
+        Assert-TlEqual $LASTEXITCODE 0 'mailbox-hook' 'a clean review exits 0'
+        $receipt = Read-ReviewerMailboxPersistReceipt 'task-x' $primaryQueue 'task-reviewer' 'rev-clean'
+        Assert-TlEqual $receipt.status 'clean' 'mailbox-hook' 'a clean review writes a clean receipt'
+        $stale = Read-ReviewerMailboxPersistReceipt 'task-x' $primaryQueue 'task-reviewer' 'rev1'
+        Assert-TlEqual $stale.status 'findings' 'mailbox-hook' 'an earlier reviewer receipt is not overwritten by the next review'
+
+        $badTranscript = Join-Path $hookTemp 'bad.jsonl'
+        $badBlock = @(
+            '```mailbox'
+            'from: task-reviewer'
+            'to: task-architect'
+            'type: finding'
+            'refs: a:1'
+            ''
+            'missing severity and size'
+            '```'
+        ) -join "`n"
+        Set-Content -LiteralPath $badTranscript -Encoding utf8 -Value @(
+            (@{ type = 'user'; message = @{ role = 'user'; content = 'review' } } | ConvertTo-Json -Compress)
+            (@{ type = 'assistant'; message = @{ role = 'assistant'; content = $badBlock } } | ConvertTo-Json -Compress)
+            (@{ type = 'assistant'; message = @{ role = 'assistant'; content = "status: findings`ncount: 1`nsecurity: none`noutcome: bad" } } | ConvertTo-Json -Compress)
+        )
+        $badInput = @{
+            hook_event_name = 'SubagentStop'
+            agent_type = 'task-reviewer'
+            agent_id = 'rev-bad'
+            agent_transcript_path = $badTranscript
+            last_assistant_message = "status: findings`ncount: 1`nsecurity: none`noutcome: bad"
+        } | ConvertTo-Json -Compress
+        $badInput | & $hookExe -NoProfile -File $hookScript | Out-Null
+        Assert-TlTrue ($LASTEXITCODE -ne 0) 'mailbox-hook' 'a malformed block fails the hook'
+        $receipt = Read-ReviewerMailboxPersistReceipt 'task-x' $primaryQueue 'task-reviewer' 'rev-bad'
+        Assert-TlEqual $receipt.status 'failed' 'mailbox-hook' 'a malformed block writes a failed receipt'
+
+        $resumeTranscript = Join-Path $hookTemp 'resume.jsonl'
+        $round2Block = @(
+            '```mailbox'
+            'from: task-reviewer'
+            'to: task-architect'
+            'type: finding'
+            'refs: sdk/src/lib.rs:40 commit:def5678'
+            'severity: medium'
+            'size: small'
+            ''
+            'check the second site'
+            '```'
+        ) -join "`n"
+        $round2Summary = "status: findings`ncount: 1`nsecurity: none`noutcome: one medium finding"
+        Set-Content -LiteralPath $resumeTranscript -Encoding utf8 -Value @(
+            (@{ type = 'user'; message = @{ role = 'user'; content = 'review round 1' } } | ConvertTo-Json -Compress)
+            (@{ type = 'assistant'; message = @{ role = 'assistant'; content = $findingBlock } } | ConvertTo-Json -Compress)
+            (@{ type = 'assistant'; message = @{ role = 'assistant'; content = $summary } } | ConvertTo-Json -Compress)
+            (@{ type = 'user'; message = @{ role = 'user'; content = 'review round 2' } } | ConvertTo-Json -Compress)
+            (@{ type = 'assistant'; message = @{ role = 'assistant'; content = $round2Block } } | ConvertTo-Json -Compress)
+            (@{ type = 'assistant'; message = @{ role = 'assistant'; content = $round2Summary } } | ConvertTo-Json -Compress)
+        )
+        $resumeInput = @{
+            hook_event_name = 'SubagentStop'
+            agent_type = 'task-reviewer'
+            agent_id = 'rev2'
+            agent_transcript_path = $resumeTranscript
+            last_assistant_message = $round2Summary
+        } | ConvertTo-Json -Compress
+        $resumeInput | & $hookExe -NoProfile -File $hookScript | Out-Null
+        Assert-TlEqual $LASTEXITCODE 0 'mailbox-hook' 'a resumed review persists only the current round'
+        $findingFiles = @(Get-ChildItem -LiteralPath $primaryMailbox -Filter '*-finding.md' -ErrorAction SilentlyContinue)
+        Assert-TlEqual $findingFiles.Count 2 'mailbox-hook' 'the resumed review adds only the new finding'
+
+        $otherInput = @{
+            hook_event_name = 'SubagentStop'
+            agent_type = 'task-coder'
+            agent_id = 'coder1'
+            agent_transcript_path = $transcript
+            last_assistant_message = 'done'
+        } | ConvertTo-Json -Compress
+        $otherInput | & $hookExe -NoProfile -File $hookScript | Out-Null
+        Assert-TlEqual $LASTEXITCODE 0 'mailbox-hook' 'an unrelated subagent is ignored'
+
+        $toolSummary = "status: findings`ncount: 1`nsecurity: none`noutcome: one low finding"
+        $toolTranscript = Join-Path $hookTemp 'tool-round.jsonl'
+        $toolRows = @(
+            (@{ type = 'user'; message = @{ role = 'user'; content = 'review with tools' } } | ConvertTo-Json -Compress -Depth 6)
+            (@{ type = 'assistant'; message = @{ role = 'assistant'; content = @(@{ type = 'text'; text = $findingBlock }, @{ type = 'tool_use'; id = 'toolu_1'; name = 'Read'; input = @{ file_path = 'sdk/src/lib.rs' } }) } } | ConvertTo-Json -Compress -Depth 8)
+            (@{ type = 'user'; message = @{ role = 'user'; content = @(@{ type = 'tool_result'; tool_use_id = 'toolu_1'; content = 'fn example() {}' }) } } | ConvertTo-Json -Compress -Depth 8)
+            (@{ type = 'assistant'; message = @{ role = 'assistant'; content = @(@{ type = 'text'; text = $toolSummary }) } } | ConvertTo-Json -Compress -Depth 6)
+        )
+        Set-Content -LiteralPath $toolTranscript -Value $toolRows -Encoding utf8
+        $toolInput = @{
+            hook_event_name = 'SubagentStop'
+            agent_type = 'task-reviewer'
+            agent_id = 'rev-tool'
+            agent_transcript_path = $toolTranscript
+            last_assistant_message = $toolSummary
+        } | ConvertTo-Json -Compress
+        $beforeTool = @(Get-ChildItem -LiteralPath $primaryMailbox -Filter '*-finding.md' -ErrorAction SilentlyContinue).Count
+        $toolInput | & $hookExe -NoProfile -File $hookScript | Out-Null
+        Assert-TlEqual $LASTEXITCODE 0 'mailbox-hook' 'a tool result does not drop findings written before the tool call'
+        $afterTool = @(Get-ChildItem -LiteralPath $primaryMailbox -Filter '*-finding.md' -ErrorAction SilentlyContinue).Count
+        Assert-TlEqual $afterTool $beforeTool 'mailbox-hook' 'the tool-call review dedupes the same finding'
+
+        $resumeToolTranscript = Join-Path $hookTemp 'resume-tool.jsonl'
+        $resumeToolSummary = "status: findings`ncount: 1`nsecurity: none`noutcome: one medium finding"
+        $resumeToolBlock = $round2Block -replace 'sdk/src/lib.rs:40', 'sdk/src/lib.rs:55'
+        Set-Content -LiteralPath $resumeToolTranscript -Encoding utf8 -Value @(
+            (@{ type = 'user'; message = @{ role = 'user'; content = 'review round 1' } } | ConvertTo-Json -Compress)
+            (@{ type = 'assistant'; message = @{ role = 'assistant'; content = $findingBlock } } | ConvertTo-Json -Compress)
+            (@{ type = 'assistant'; message = @{ role = 'assistant'; content = $summary } } | ConvertTo-Json -Compress)
+            (@{ type = 'user'; message = @{ role = 'user'; content = 'review round 2' } } | ConvertTo-Json -Compress)
+            (@{ type = 'assistant'; message = @{ role = 'assistant'; content = @(@{ type = 'text'; text = $resumeToolBlock }, @{ type = 'tool_use'; id = 'toolu_2'; name = 'Grep'; input = @{ pattern = 'second' } }) } } | ConvertTo-Json -Compress -Depth 8)
+            (@{ type = 'user'; message = @{ role = 'user'; content = @(@{ type = 'tool_result'; tool_use_id = 'toolu_2'; content = 'sdk/src/lib.rs:40' }) } } | ConvertTo-Json -Compress -Depth 8)
+            (@{ type = 'assistant'; message = @{ role = 'assistant'; content = $resumeToolSummary } } | ConvertTo-Json -Compress)
+        )
+        $resumeToolInput = @{
+            hook_event_name = 'SubagentStop'
+            agent_type = 'task-reviewer'
+            agent_id = 'rev-resume-tool'
+            agent_transcript_path = $resumeToolTranscript
+            last_assistant_message = $resumeToolSummary
+        } | ConvertTo-Json -Compress
+        $resumeToolInput | & $hookExe -NoProfile -File $hookScript | Out-Null
+        Assert-TlEqual $LASTEXITCODE 0 'mailbox-hook' 'a resumed review with a later tool call persists the current-round finding'
+        $findingFiles = @(Get-ChildItem -LiteralPath $primaryMailbox -Filter '*-finding.md' -ErrorAction SilentlyContinue)
+        Assert-TlEqual $findingFiles.Count 3 'mailbox-hook' 'the resumed tool-call review adds only the new finding'
+
+        $incompleteTranscript = Join-Path $hookTemp 'incomplete.jsonl'
+        Set-Content -LiteralPath $incompleteTranscript -Encoding utf8 -Value @(
+            (@{ type = 'user'; message = @{ role = 'user'; content = 'review' } } | ConvertTo-Json -Compress)
+            (@{ type = 'assistant'; message = @{ role = 'assistant'; content = $findingBlock } } | ConvertTo-Json -Compress)
+        )
+        $incompleteInput = @{
+            hook_event_name = 'SubagentStop'
+            agent_type = 'task-reviewer'
+            agent_id = 'rev-incomplete'
+            agent_transcript_path = $incompleteTranscript
+            last_assistant_message = $summary
+        } | ConvertTo-Json -Compress
+        $incompleteInput | & $hookExe -NoProfile -File $hookScript | Out-Null
+        Assert-TlTrue ($LASTEXITCODE -ne 0) 'mailbox-hook' 'an incomplete transcript fails the hook'
+        $receipt = Read-ReviewerMailboxPersistReceipt 'task-x' $primaryQueue 'task-reviewer' 'rev-incomplete'
+        Assert-TlEqual $receipt.status 'failed' 'mailbox-hook' 'an incomplete transcript writes a failed receipt'
+
+        $startInput = @{
+            hook_event_name = 'SubagentStart'
+            agent_type = 'task-reviewer'
+            agent_id = 'rev-pending'
+        } | ConvertTo-Json -Compress
+        $startInput | & $hookExe -NoProfile -File $hookScript | Out-Null
+        Assert-TlEqual $LASTEXITCODE 0 'mailbox-hook' 'reviewer start writes a pending receipt'
+        $pending = Read-ReviewerMailboxPersistReceipt 'task-x' $primaryQueue 'task-reviewer' ''
+        Assert-TlEqual $pending.status 'pending' 'mailbox-hook' 'the latest reviewer receipt is pending until stop'
+        Assert-TlEqual $pending.agent_id 'rev-pending' 'mailbox-hook' 'the pending receipt names the current reviewer'
+
+        $alertScript = Join-Path $script:RepoRoot 'scripts\queue-runner\alert-reviewer-mailbox-hook.ps1'
+        $alertInput = @{
+            hook_event_name = 'PostToolUse'
+            tool_name = 'Agent'
+            agent_type = 'task-architect'
+            tool_input = @{ subagent_type = 'task-reviewer' }
+            tool_response = $cleanSummary
+        } | ConvertTo-Json -Compress -Depth 5
+        $alertOut = $alertInput | & $hookExe -NoProfile -File $alertScript
+        Assert-TlEqual $LASTEXITCODE 0 'mailbox-hook' 'the parent alert hook exits 0'
+        Assert-TlTrue (($alertOut | Out-String) -match 'not a clean review') 'mailbox-hook' 'a pending receipt is reported to the parent architect'
+
+        $objectAlert = @{
+            hook_event_name = 'PostToolUse'
+            tool_name = 'Agent'
+            agent_type = 'task-architect'
+            tool_input = @{ subagent_type = 'task-reviewer' }
+            tool_response = @{
+                status = 'completed'
+                agentId = 'rev-pending'
+                content = @(@{ type = 'text'; text = $cleanSummary })
+            }
+        } | ConvertTo-Json -Compress -Depth 6
+        $objectOut = $objectAlert | & $hookExe -NoProfile -File $alertScript
+        Assert-TlTrue (($objectOut | Out-String) -match 'not a clean review') 'mailbox-hook' 'an object Agent response reports a pending receipt'
+
+        $invalidAlert = @{
+            hook_event_name = 'PostToolUse'
+            tool_name = 'Agent'
+            agent_type = 'task-architect'
+            tool_input = @{ subagent_type = 'task-reviewer' }
+            tool_response = @{
+                status = 'completed'
+                agentId = 'rev-clean'
+                content = 'pass'
+            }
+        } | ConvertTo-Json -Compress -Depth 6
+        $invalidOut = $invalidAlert | & $hookExe -NoProfile -File $alertScript
+        Assert-TlTrue (($invalidOut | Out-String) -match 'not a clean review') 'mailbox-hook' 'an invalid reviewer summary is reported to the architect'
+
+        $backgroundAlert = @{
+            hook_event_name = 'PostToolUse'
+            tool_name = 'Agent'
+            agent_type = 'task-architect'
+            tool_input = @{ subagent_type = 'task-reviewer' }
+            tool_response = @{
+                status = 'async_launched'
+                agentId = 'rev-pending'
+                description = 'review'
+                prompt = 'review'
+                outputFile = 'out.txt'
+            }
+        } | ConvertTo-Json -Compress -Depth 6
+        $backgroundOut = $backgroundAlert | & $hookExe -NoProfile -File $alertScript
+        Assert-TlTrue (-not (($backgroundOut | Out-String) -match 'not a clean review')) 'mailbox-hook' 'a background launch does not treat a pending receipt as a finished review'
+
+        $typeOnlyPath = Get-ReviewerMailboxPersistReceiptPath 'task-x' $primaryQueue 'task-reviewer' ''
+        $savedTypeOnly = Get-Content -LiteralPath $typeOnlyPath -Raw
+        $emptyIdReceipt = @{
+            status = 'clean'
+            agent_id = ''
+            agent_type = 'task-reviewer'
+            finding_count = 0
+            detail = ''
+            written_at = [DateTime]::UtcNow.ToString('o')
+        } | ConvertTo-Json -Compress
+        [System.IO.File]::WriteAllText($typeOnlyPath, $emptyIdReceipt)
+        $emptyIdAlert = @{
+            hook_event_name = 'PostToolUse'
+            tool_name = 'Agent'
+            agent_type = 'task-architect'
+            tool_input = @{ subagent_type = 'task-reviewer' }
+            tool_response = @{
+                status = 'completed'
+                agentId = 'rev-clean'
+                content = @(@{ type = 'text'; text = $cleanSummary })
+            }
+        } | ConvertTo-Json -Compress -Depth 6
+        $idOnlyPath = Get-ReviewerMailboxPersistReceiptPath 'task-x' $primaryQueue 'task-reviewer' 'rev-clean'
+        $savedIdReceipt = $null
+        if (Test-Path -LiteralPath $idOnlyPath) {
+            $savedIdReceipt = Get-Content -LiteralPath $idOnlyPath -Raw
+            Remove-Item -LiteralPath $idOnlyPath -Force
+        }
+        try {
+            $emptyIdOut = $emptyIdAlert | & $hookExe -NoProfile -File $alertScript
+            Assert-TlTrue (($emptyIdOut | Out-String) -match 'receipt .* is missing') 'mailbox-hook' 'a type-only receipt with an empty agent id is not tied to the current reviewer'
+        } finally {
+            [System.IO.File]::WriteAllText($typeOnlyPath, $savedTypeOnly)
+            if ($null -ne $savedIdReceipt) { [System.IO.File]::WriteAllText($idOnlyPath, $savedIdReceipt) }
+        }
+
+        $legacyReceipt = @{
+            status = 'clean'
+            agent_id = ''
+            agent_type = 'task-reviewer'
+            finding_count = 0
+            detail = ''
+            written_at = [DateTime]::UtcNow.ToString('o')
+        } | ConvertTo-Json -Compress
+        $savedTypeOnly = Get-Content -LiteralPath $typeOnlyPath -Raw
+        [System.IO.File]::WriteAllText($typeOnlyPath, $legacyReceipt)
+        $legacyAlert = @{
+            hook_event_name = 'PostToolUse'
+            tool_name = 'Agent'
+            agent_type = 'task-architect'
+            tool_input = @{ subagent_type = 'task-reviewer' }
+            tool_response = $cleanSummary
+        } | ConvertTo-Json -Compress -Depth 5
+        try {
+            $legacyOut = $legacyAlert | & $hookExe -NoProfile -File $alertScript
+            Assert-TlTrue (-not (($legacyOut | Out-String) -match 'not a clean review')) 'mailbox-hook' 'a legacy string response can use the type-only receipt'
+        } finally {
+            [System.IO.File]::WriteAllText($typeOnlyPath, $savedTypeOnly)
+        }
+
+        $unknownAlert = @{
+            hook_event_name = 'PostToolUse'
+            tool_name = 'Agent'
+            agent_type = 'task-architect'
+            tool_input = @{ subagent_type = 'task-reviewer' }
+            tool_response = @{
+                status = 'completed'
+                agentId = 'rev-clean'
+                unexpected = 'shape'
+            }
+        } | ConvertTo-Json -Compress -Depth 6
+        $unknownOut = $unknownAlert | & $hookExe -NoProfile -File $alertScript
+        $unknownText = $unknownOut | Out-String
+        Assert-TlTrue ($unknownText -match 'unrecognized') 'mailbox-hook' 'an unrecognized Agent response shape is reported as unrecognized'
+        Assert-TlTrue ($unknownText -notmatch 'not a valid status, count, security, outcome summary') 'mailbox-hook' 'an unrecognized Agent response shape is not reported as an invalid summary'
+
+        if (Test-Path -LiteralPath $idOnlyPath) { Remove-Item -LiteralPath $idOnlyPath -Force }
+        $savedTypeOnly = Get-Content -LiteralPath $typeOnlyPath -Raw
+        Remove-Item -LiteralPath $typeOnlyPath -Force
+        try {
+            $unknownMissingOut = $unknownAlert | & $hookExe -NoProfile -File $alertScript
+            Assert-TlTrue (($unknownMissingOut | Out-String) -match 'receipt .* is missing') 'mailbox-hook' 'an unrecognized shape still reports a missing receipt'
+        } finally {
+            [System.IO.File]::WriteAllText($typeOnlyPath, $savedTypeOnly)
+            if ($null -ne $savedIdReceipt) { [System.IO.File]::WriteAllText($idOnlyPath, $savedIdReceipt) }
+        }
+
+        $metaSummary = "status: findings`ncount: 1`nsecurity: none`noutcome: one low finding"
+        $metaBlock = $findingBlock -replace 'sdk/src/lib.rs:12', 'sdk/src/lib.rs:77'
+        $metaTranscript = Join-Path $hookTemp 'meta.jsonl'
+        Set-Content -LiteralPath $metaTranscript -Encoding utf8 -Value @(
+            (@{ type = 'user'; message = @{ role = 'user'; content = 'review' } } | ConvertTo-Json -Compress)
+            (@{ type = 'assistant'; message = @{ role = 'assistant'; content = $metaBlock } } | ConvertTo-Json -Compress)
+            (@{ type = 'user'; isMeta = $true; message = @{ role = 'user'; content = 'injected reminder' } } | ConvertTo-Json -Compress)
+            (@{ type = 'system'; message = @{ role = 'user'; content = 'system note' } } | ConvertTo-Json -Compress)
+            (@{ type = 'assistant'; message = @{ role = 'assistant'; content = $metaSummary } } | ConvertTo-Json -Compress)
+        )
+        $metaInput = @{
+            hook_event_name = 'SubagentStop'
+            agent_type = 'task-reviewer'
+            agent_id = 'rev-meta'
+            agent_transcript_path = $metaTranscript
+            last_assistant_message = $metaSummary
+        } | ConvertTo-Json -Compress
+        $beforeMeta = @(Get-ChildItem -LiteralPath $primaryMailbox -Filter '*-finding.md' -ErrorAction SilentlyContinue).Count
+        $metaInput | & $hookExe -NoProfile -File $hookScript | Out-Null
+        Assert-TlEqual $LASTEXITCODE 0 'mailbox-hook' 'an injected meta row does not drop earlier findings'
+        $afterMeta = @(Get-ChildItem -LiteralPath $primaryMailbox -Filter '*-finding.md' -ErrorAction SilentlyContinue).Count
+        Assert-TlEqual $afterMeta ($beforeMeta + 1) 'mailbox-hook' 'the meta-row review persists the finding written before the injected row'
+
+        Remove-Item Env:FLEX_ODBC_QUEUE_PATH -ErrorAction SilentlyContinue
+        $hookInput | & $hookExe -NoProfile -File $hookScript | Out-Null
+        Assert-TlTrue ($LASTEXITCODE -ne 0) 'mailbox-hook' 'missing queue path fails visibly'
+        Remove-Item Env:FLEX_ODBC_QUEUE_TASK -ErrorAction SilentlyContinue
+        $hookInput | & $hookExe -NoProfile -File $hookScript | Out-Null
+        Assert-TlEqual $LASTEXITCODE 0 'mailbox-hook' 'a review outside the queue skips quietly'
+        $env:FLEX_ODBC_QUEUE_PATH = $primaryQueue
+        $hookInput | & $hookExe -NoProfile -File $hookScript | Out-Null
+        Assert-TlTrue ($LASTEXITCODE -ne 0) 'mailbox-hook' 'queue path without a task fails visibly'
+        $env:FLEX_ODBC_QUEUE_TASK = 'task-x'
+
+        $kept = Join-Path $primaryMailbox 'keep-me.md'
+        Set-Content -LiteralPath $kept -Value 'keep' -Encoding utf8
+        $folderExists = Test-Path -LiteralPath (Split-Path -Parent $primaryMailbox)
+        Assert-TlTrue $folderExists 'mailbox-hook' 'an in-flight mailbox folder exists before a simulated unblock reclaim'
+        Initialize-TaskMailbox 'task-x' $primaryQueue | Out-Null
+        Assert-TlTrue (Test-Path -LiteralPath $kept) 'mailbox-hook' '-Unblock reclaim keeps existing mailbox messages'
+    } finally {
+        $script:QueuePath = $savedHookQueue
+        if ($null -eq $savedTaskEnv) { Remove-Item Env:FLEX_ODBC_QUEUE_TASK -ErrorAction SilentlyContinue } else { $env:FLEX_ODBC_QUEUE_TASK = $savedTaskEnv }
+        if ($null -eq $savedPathEnv) { Remove-Item Env:FLEX_ODBC_QUEUE_PATH -ErrorAction SilentlyContinue } else { $env:FLEX_ODBC_QUEUE_PATH = $savedPathEnv }
+        Remove-Item -LiteralPath $hookTemp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host 'PASS mailbox-hook'
+
+    # --- mailbox-docs ------------------------------------------------------
+    $mailboxDevDoc = Get-Content -LiteralPath (Join-Path $script:RepoRoot 'docs\developer\ai-assisted-development.md') -Raw
+    $mailboxAgentDoc = Get-Content -LiteralPath (Join-Path $script:RepoRoot 'docs\developer\agent-briefs.md') -Raw
+    Assert-TlTrue (-not (Test-Path -LiteralPath (Join-Path $script:RepoRoot 'docs\developer\wfl117-mailbox-agent-docs.md'))) 'mailbox-docs' 'the separate operator draft is removed'
+    foreach ($docPair in @(@('ai-assisted-development.md', $mailboxDevDoc), @('agent-briefs.md', $mailboxAgentDoc))) {
+        $docName = $docPair[0]
+        $docText = $docPair[1]
+        Assert-TlTrue ($docText -match '\.local[\\/]queue[\\/]tasks[\\/]<id>[\\/]msgs') 'mailbox-docs' ("$docName defines the mailbox folder .local/queue/tasks/<id>/msgs/")
+        foreach ($field in @('from', 'to', 'type', 'refs')) {
+            Assert-TlTrue ($docText -match ('\b' + $field + '\b')) 'mailbox-docs' ("$docName names the message field $field")
+        }
+        foreach ($kind in @('spec-defect', 'revision', 'finding', 'fix', 'decision')) {
+            Assert-TlTrue ($docText -match $kind) 'mailbox-docs' ("$docName names message type $kind")
+        }
+        Assert-TlTrue ($docText -match '(?i)\bsize\b') 'mailbox-docs' ("$docName names the finding size field")
+        foreach ($size in @('trivial', 'small', 'normal')) {
+            Assert-TlTrue ($docText -match ('\b' + $size + '\b')) 'mailbox-docs' ("$docName names finding size $size")
+        }
+        Assert-TlTrue ($docText -match '(?i)reviewer\b[^\n]{0,80}\bnever (applies|apply|makes|make|edits|edit|fixes|fix)') 'mailbox-docs' ("$docName says the reviewer never applies fixes")
+        Assert-TlTrue ($docText -match '(?i)architect (decides|chooses) who fixes') 'mailbox-docs' ("$docName says the architect decides who fixes each finding")
+        Assert-TlTrue ($docText -match '(?i)fixed by architect in') 'mailbox-docs' ("$docName uses fixed by architect in <sha>")
+        Assert-TlTrue ($docText -match '(?i)sent to coder') 'mailbox-docs' ("$docName uses sent to coder")
+        Assert-TlTrue ($docText -match '(?i)\bLow\b') 'mailbox-docs' ("$docName restricts self-fix to Low")
+        Assert-TlTrue ($docText -match '(?i)one[- ]or[- ]two[- ]line') 'mailbox-docs' ("$docName restricts self-fix to one or two lines")
+        Assert-TlTrue ($docText -match '(?i)no behavior change|changes? no behavior') 'mailbox-docs' ("$docName restricts self-fix to no behavior change")
+        Assert-TlTrue ($docText -match '(?i)frozen (fixture|path)') 'mailbox-docs' ("$docName excludes frozen fixture paths from self-fix")
+        Assert-TlTrue ($docText -match '(?i)\bunsafe\b') 'mailbox-docs' ("$docName excludes unsafe code from self-fix")
+        Assert-TlTrue ($docText -match '(?i)\bFFI\b') 'mailbox-docs' ("$docName excludes FFI code from self-fix")
+        Assert-TlTrue ($docText -match '(?i)\bwire\b') 'mailbox-docs' ("$docName excludes wire code from self-fix")
+        Assert-TlTrue ($docText -match '(?i)3[- ]round') 'mailbox-docs' ("$docName keeps the 3-round limit")
+        Assert-TlTrue ($docText -match '(?i)immutable') 'mailbox-docs' ("$docName requires immutable message files")
+        Assert-TlTrue ($docText -match '(?i)short summary|short return summary') 'mailbox-docs' ("$docName requires a short return summary")
+        Assert-TlTrue ($docText -match 'persist-reviewer-mailbox') 'mailbox-docs' ("$docName names the reviewer persist helper")
+    }
+    Assert-TlTrue ($mailboxDevDoc -notmatch 'who relays the discussion') 'mailbox-docs' 'ai-assisted-development.md drops the relay wording'
+    Assert-TlTrue ($mailboxAgentDoc -notmatch 'relay the answer') 'mailbox-docs' 'agent-briefs.md drops the relay wording'
+    foreach ($agentFile in @('task-architect.md', 'task-coder.md', 'task-tester.md', 'task-reviewer.md', 'second-family-reviewer.md')) {
+        $agentPath = Join-Path $script:RepoRoot (Join-Path '.claude\agents' $agentFile)
+        Assert-TlTrue (Test-Path -LiteralPath $agentPath) 'mailbox-docs' ("$agentFile exists")
+        $agentText = Get-Content -LiteralPath $agentPath -Raw
+        Assert-TlTrue ($agentText -match '(?i)mailbox') 'mailbox-docs' ("$agentFile names the mailbox")
+        if ($agentFile -eq 'task-architect.md') {
+            Assert-TlTrue ($agentText -match '(?i)exact absolute mailbox path') 'mailbox-docs' 'task-architect.md uses the mailbox path from the brief'
+            Assert-TlTrue ($agentText -match '(?i)status, count, security, and outcome') 'mailbox-docs' 'task-architect.md requires the reviewer summary fields'
+            Assert-TlTrue ($agentText -notmatch '40-line reports') 'mailbox-docs' 'task-architect.md drops the old 40-line report wording'
+        } else {
+            Assert-TlTrue ($agentText -match '(?i)short summary|short return summary') 'mailbox-docs' ("$agentFile requires a short summary")
+        }
+        if ($agentFile -eq 'task-architect.md') {
+            Assert-TlTrue ($agentText -notmatch 'one-line fallout') 'mailbox-docs' 'task-architect.md drops the one-line fallout fix'
+            Assert-TlTrue ($agentText -notmatch 'relay the questions') 'mailbox-docs' 'task-architect.md drops the relay wording'
+            Assert-TlTrue ($agentText -notmatch 'minimal, targeted repair') 'mailbox-docs' 'task-architect.md drops the broad minimal targeted repair rule'
+            Assert-TlTrue ($agentText -match '(?i)reviewer-fix ownership|mailbox self-fix') 'mailbox-docs' 'task-architect.md uses the reviewer-fix ownership rule'
+            Assert-TlTrue ($agentText -match 'review-persist-') 'mailbox-docs' 'task-architect.md checks the current reviewer receipt'
+            Assert-TlTrue ($agentText -notmatch '\.\.') 'mailbox-docs' 'task-architect.md has no doubled period'
+        }
+        if ($agentFile -eq 'task-coder.md') {
+            Assert-TlTrue ($agentText -match 'spec-defect') 'mailbox-docs' 'task-coder.md writes spec-defect mailbox messages'
+        }
+        if ($agentFile -eq 'task-tester.md') {
+            Assert-TlTrue ($agentText -match 'revision') 'mailbox-docs' 'task-tester.md writes revision mailbox messages'
+        }
+        if ($agentFile -eq 'task-reviewer.md' -or $agentFile -eq 'second-family-reviewer.md') {
+            Assert-TlTrue ($agentText -match '(?i)read-only|Read and test only|Read only') 'mailbox-docs' ("$agentFile stays read-only")
+            Assert-TlTrue ($agentText -match '```mailbox|mailbox` finding|mailbox finding') 'mailbox-docs' ("$agentFile puts findings in an earlier mailbox message")
+            Assert-TlTrue ($agentText -match 'count: 0') 'mailbox-docs' ("$agentFile requires count 0 on a clean review")
+            Assert-TlTrue ($agentText -notmatch 'Report in 40 lines') 'mailbox-docs' ("$agentFile drops the old 40-line report")
+            Assert-TlTrue ($agentText -match 'security: <severity>') 'mailbox-docs' ("$agentFile keeps the security: <severity> marker")
+        }
+    }
+    Write-Host 'PASS mailbox-docs'
 
     # --- grouped-task-brief-closes -----------------------------------------
     # A task with a closes array gets each tracking item's full text in the
@@ -7138,7 +7828,15 @@ function Invoke-SplitSelfTests {
             'Test-TouchesDisjoint', 'Test-TaskRunnable', 'Get-MaxAttempts', 'Get-TaskTimeout',
             'Get-StageTimeout', 'Get-CheckWaitMinutes', 'Get-ConflictRepairAttempts',
             'Get-LeaseMinutes', 'ConvertTo-UtcDateTime', 'Get-ClaudePath', 'Enter-QueueLock',
-            'Get-TaskAttemptLogPath', 'Get-TriageLogPath', 'Get-RepoHeadAndStatus'
+            'Get-TaskAttemptLogPath', 'Get-TriageLogPath', 'Get-RepoHeadAndStatus',
+            'Get-TaskMailboxId', 'Get-TaskMailboxDirectory', 'Initialize-TaskMailbox',
+            'Get-TaskMailboxMessageTypes', 'ConvertTo-TaskMailboxToken',
+            'Write-TaskMailboxMessage', 'ConvertFrom-TaskMailboxMessage',
+            'Save-ReviewerMailboxFindings', 'ConvertFrom-TaskMailboxText',
+            'Get-TaskMailboxFindingFingerprint', 'Get-ReviewerMailboxPersistReceiptPath',
+            'Write-ReviewerMailboxPersistReceipt', 'Read-ReviewerMailboxPersistReceipt',
+            'Get-SubagentTranscriptAssistantTexts', 'ConvertFrom-ReviewerSummary',
+            'Get-ReviewerSummaryCount', 'Clear-TaskMailbox'
         )
         'task-state.ps1' = @(
             'Get-ArchitectBlockReason', 'Format-ArchitectBlockReason', 'Get-TaskDisplayState',
@@ -7213,7 +7911,7 @@ function Invoke-SplitSelfTests {
             'Test-ReviewNeedsRereview',
             'Build-ArchitectPrFollowUpBrief', 'Get-BaseDeniedTools',
             'Get-ConflictRepairDeniedTools', 'Get-PrFollowUpDeniedTools',
-            'Build-ArchitectRecoveryBrief', 'Build-TriageBrief', 'Get-RecoveryContext',
+            'Get-ArchitectMailboxInstruction', 'Build-ArchitectRecoveryBrief', 'Build-TriageBrief', 'Get-RecoveryContext',
             'Get-TriageVerdictContract', 'Get-ArchitectContext', 'Get-TaskCompact',
             'Get-TrackingItemTexts', 'Get-TriageTimeline', 'Get-LastCiConclusion'
         )
@@ -7244,7 +7942,13 @@ function Invoke-SplitSelfTests {
     $subDir = Join-Path $scriptRoot 'queue-runner'
     $entryAst = Get-SpAst $entryPath
     $entryFuncs = @(Get-SpTopLevelFunctions $entryAst)
-    $subFiles = @(Get-ChildItem -LiteralPath $subDir -Filter '*.ps1' -File | Sort-Object Name)
+    # Standalone entry scripts live beside the submodules but are not
+    # dot-sourced by queue-runner.ps1.
+    $standaloneScripts = @('alert-reviewer-mailbox-hook.ps1', 'persist-reviewer-mailbox-hook.ps1', 'persist-reviewer-mailbox.ps1')
+    foreach ($standalone in $standaloneScripts) {
+        Assert-SpTrue (Test-Path -LiteralPath (Join-Path $subDir $standalone)) 'split-function-coverage' ("standalone script $standalone exists")
+    }
+    $subFiles = @(Get-ChildItem -LiteralPath $subDir -Filter '*.ps1' -File | Where-Object { $standaloneScripts -notcontains $_.Name } | Sort-Object Name)
 
     # --- split-function-coverage -------------------------------------------
     Assert-SpEqual ($entryFuncs -join ',') 'Invoke-QueueRunnerMain' 'split-function-coverage' 'the entry point defines only Invoke-QueueRunnerMain'
@@ -7265,7 +7969,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 270'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 285'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })

@@ -778,6 +778,60 @@ try {
             $lock.Dispose()
         }
 
+        # Keep mailbox messages across retries, resumes, and -Unblock.
+        # A fresh empty mailbox is used only when this task has never
+        # initialized one and no leftover folder exists. Existing in-flight
+        # folders from before mailbox_initialized stay intact.
+        if ($task) {
+            try {
+                $mailboxDir = Get-TaskMailboxDirectory ([string]$task.id)
+                $alreadyInit = $false
+                if ($task.PSObject.Properties['mailbox_initialized'] -and $task.mailbox_initialized) {
+                    $alreadyInit = $true
+                }
+                $folderExists = $mailboxDir -and (Test-Path -LiteralPath (Split-Path -Parent $mailboxDir))
+                if (-not $alreadyInit -and -not $folderExists) {
+                    [void](Initialize-TaskMailbox ([string]$task.id) -Fresh)
+                } else {
+                    [void](Initialize-TaskMailbox ([string]$task.id))
+                }
+                try {
+                    $lock = Enter-QueueLock
+                    try {
+                        $queue = Read-Queue
+                        $claimed = Find-Task $queue ([string]$task.id)
+                        if ($claimed) {
+                            $claimed | Add-Member -NotePropertyName mailbox_initialized -NotePropertyValue $true -Force
+                            Save-Queue $queue
+                            $task.mailbox_initialized = $true
+                        }
+                    } finally {
+                        $lock.Dispose()
+                    }
+                } catch {
+                    Write-Stamped ('mailbox_initialized flag was not recorded for {0}: {1}' -f $task.id, $_.Exception.Message)
+                }
+            } catch {
+                $mailboxError = 'mailbox init failed for {0}: {1}' -f $task.id, $_.Exception.Message
+                Write-Stamped $mailboxError
+                try {
+                    $lock = Enter-QueueLock
+                    try {
+                        $queue = Read-Queue
+                        $claimed = Find-Task $queue ([string]$task.id)
+                        if ($claimed) {
+                            Add-TaskProgressEvent $claimed 'mailbox-init-failed' $mailboxError
+                            Save-Queue $queue
+                        }
+                    } finally {
+                        $lock.Dispose()
+                    }
+                } catch {
+                    Write-Stamped ('mailbox init failure was not recorded for {0}: {1}' -f $task.id, $_.Exception.Message)
+                }
+            }
+        }
+
         # A task's branch can be left checked out in another worktree (for
         # example after a rebalance); release it so this lane can check it out.
         if ($task -and $task.branch) {

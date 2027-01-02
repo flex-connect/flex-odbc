@@ -271,15 +271,15 @@ the function PR.
 |---|---|---|---|---|---|
 | Human operator | Anything, including `.claude/**`, settings, and policy | Anything | Yes | All `queue-control` commands | Nothing except changing a documented invariant without an ADR |
 | Runner | No code edits | `git`, `gh`, the gate, the test tiers | **Yes — the only actor under the task queue** | **Yes — the only actor** | Editing task code or bypassing the gate |
-| `task-architect` | Task branch code, tests, and docs | Tests, `gate.ps1`, `task-tester`/`task-coder`/`task-reviewer`/`task-triage`/`task-pr-watcher`, `second-family-reviewer` (FFI diffs only), and (for an ADR task) `adr-griller` | No | `queue-control -Checkpoint` only, per the brief | Push, PR, merge, specs/baselines, `.claude/**`; direct repair outside `scripts/`, `docs/`, and configuration (`sdk/`, `proto/`, the mock, and `samples/` go to `task-coder`) |
+| `task-architect` | Task branch code, tests, and docs; mailbox messages | Tests, `gate.ps1`, `task-tester`/`task-coder`/`task-reviewer`/`task-triage`/`task-pr-watcher`, `second-family-reviewer` (FFI diffs only), and (for an ADR task) `adr-griller` | No | `queue-control -Checkpoint` only, per the brief | Push, PR, merge, specs/baselines, `.claude/**`; direct repair outside `scripts/`, `docs/`, and configuration (`sdk/`, `proto/`, the mock, and `samples/` go to `task-coder`) |
 | `task-triage` | Task branch code and tests, then commit | Narrow tests; no full gate (the runner gates) | No | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, `docs/developer/security-review.md` (CodeQL dismissal policy), `scripts/` outside the task's declared `touches`, and driver, mock, or sample code (mechanical/tooling diagnosis only) |
 | `queue-repair` | Task branch code and tests in the monitor's scratch worktree, then commit | Tests and `gate.ps1` | No (the monitor updates the branch and unblocks) | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, `.github/workflows/`, and killing processes |
 | `task-coder` (delivery repair) | Merge resolution; at most one fix commit on top | Resolve merge, `cargo fmt`, targeted `cargo check` | No (the runner pushes) | No | Amending a reviewed commit, substantive fixes, specs/baselines, `.claude/**` |
 | `task-pr-watcher` | Nothing (read-only) | No shell; the architect runs `scripts/pr-state.ps1` and passes the JSON | No | No | Any write, push, PR, or merge |
 | `adr-griller` | Nothing (read-only) | Reference fetch, read-only checks | No | No | Any write, commit, push, PR, or merge |
-| `task-tester` | Spec, fixture, scenarios, capture | Capture and baseline tools | No | No | Implementation code, hand-edited expectations |
-| `task-coder` | Implementation and its tests | Tests and the gate | No | No | Expectations, baselines, specs, push/PR/merge |
-| `task-reviewer` | Nothing (read-only) | Reference fetch, read-only checks; the `block-reviewer-writes.mjs` hook (applied per `docs/archive/agent-changes/reviewer-readonly-hooks.md`) denies shell writes | No | No | Any write |
+| `task-tester` | Spec, fixture, scenarios, capture; mailbox messages | Capture and baseline tools | No | No | Implementation code, hand-edited expectations |
+| `task-coder` | Implementation and its tests; mailbox messages | Tests and the gate | No | No | Expectations, baselines, specs, push/PR/merge |
+| `task-reviewer` | Nothing (read-only); findings persist through `scripts/queue-runner/persist-reviewer-mailbox.ps1` | Reference fetch, read-only checks; the `block-reviewer-writes.mjs` hook (applied per `docs/archive/agent-changes/reviewer-readonly-hooks.md`) denies shell writes | No | No | Any write, including mailbox files |
 | `second-family-reviewer` | Nothing (read-only) | Read-only checks; the `block-reviewer-writes.mjs` hook denies its writes | No | No | Any write |
 | `queue-proposer` | One proposal file under `.local/queue/proposals/` | Tracking/spec reads | No | No live queue writes | Implementation, applying its own proposal |
 
@@ -358,8 +358,8 @@ and a visible fixture commit, never the coder.
 ### 5.1 Iteration and disagreement
 
 The workflow is deliberately not a waterfall. The coder may question the
-tester's spec/test code and the reviewer's findings through the architect, who
-relays the discussion:
+tester's spec/test code and the reviewer's findings by writing a mailbox
+message; the architect passes the message path, not the full text:
 
 - at most **3 rounds** of coder↔tester spec/test revision;
 - at most **3 rounds** of coder↔reviewer finding resolution.
@@ -375,6 +375,25 @@ reason recorded and, when the commit touches a frozen path after the fixture
 commit, a `Fixture-Revision:` trailer. `architect-blocked` is reserved for a
 genuine owner decision (an ADR sign-off, an unresolved trade-off, a
 spec/reference conflict).
+
+**Per-task mailbox.** The runner creates `.local/queue/tasks/<id>/msgs/` at
+claim and removes it at done; retries and resumes keep messages. Briefs give
+the absolute path. Subagents write immutable `NNNN-<from>-<type>.md` files
+with `from`, `to`, `type` (`spec-defect`, `revision`, `finding`, `fix`,
+`decision`), `refs` (file:line and commit), and for findings `severity` and
+`size` (`trivial`, `small`, `normal`). The architect passes only message
+paths and decisions. The architect decides who fixes each finding and
+records `fixed by architect in <sha>` or `sent to coder` in the mailbox. The
+reviewer stays read-only and never applies fixes: it puts full `mailbox`
+finding blocks in an earlier assistant message and ends with a short summary
+(`status: clean|findings`, `count`, `security`, `outcome`). A SubagentStop
+hook persists the blocks with `scripts/queue-runner/persist-reviewer-mailbox.ps1`;
+the architect reads `review-persist-<agent-type>.json` before `reviewer-done`
+(missing, pending, or failed is not clean). The architect fixes a finding
+itself only when severity is Low, the change is one or two lines, and it
+changes no behavior; it touches no frozen fixture path, unsafe, FFI, or wire
+code; otherwise the coder fixes it. Frozen-file changes still need the tester
+route and a `Fixture-Revision:` trailer; the 3-round limit stays.
 
 ### 5.2 Decision records (ADRs)
 
