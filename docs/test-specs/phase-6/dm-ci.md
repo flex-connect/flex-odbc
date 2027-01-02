@@ -92,7 +92,8 @@ runner or a pre-provisioned DSN. Record this choice in the task notes.
 - `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`, and
   `.\scripts\test.ps1` are green. `scripts/test.ps1` does not invoke the DM
-  tier.
+  tier. CI028 keeps the `Driver Manager tier` step after the ABI test binaries,
+  which now run through `scripts/run-test-binaries.ps1`.
 - `.github/workflows/ci.yml` parses and contains the `dm-tier` job with the
   frozen name and steps.
 - `.\scripts\test-dm.ps1` still prints `SKIP:` and exits 0 when unprovisioned;

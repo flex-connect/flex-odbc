@@ -26,6 +26,10 @@ Accept either form:
 - **B — workspace form:** replace the `flex-odbc --lib` and `flex-odbc-proto`
   steps with
   `cargo test --workspace --exclude flex-odbc-perf --exclude flex-odbc-abi-tests --exclude flex-odbc-test-harness --exclude client-simulator --exclude flex-odbc-rust-sample -- --test-threads=1`.
+- **C — shared runner (current, CI028):**
+  `.\scripts\run-test-binaries.ps1 -Package 'flex-odbc','flex-odbc-proto','flex-odbc-server','flex-odbc-setup','flex-odbc-test-support','flex-odbc-perf'`
+  replaces the six sequential package test steps; each test binary still runs
+  with `--test-threads=1` in its own process.
 
 In both forms keep the `Proto schema compatibility guard` step with
 `PROTO_COMPAT_BASE: origin/main`.

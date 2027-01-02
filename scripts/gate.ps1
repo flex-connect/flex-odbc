@@ -34,7 +34,7 @@ param(
     [string]$Base = 'main',
     [switch]$Sequential,
     [switch]$Security,
-    [int]$Throttle = 4,
+    [int]$Throttle = 3,
     [string]$TaskId = '',
     [switch]$Full,
     [switch]$SelfTest
@@ -445,6 +445,7 @@ function Get-ScriptSelfTestPlan {
     $requiredSwitches = @($parsed.Required)
     $commands = @(
         [pscustomobject]@{ Script = 'scripts/test.ps1'; Switch = '-SelfTestJobTimeout' },
+        [pscustomobject]@{ Script = 'scripts/run-test-binaries.ps1'; Switch = '-SelfTest' },
         [pscustomobject]@{ Script = 'scripts/replay-scenarios.ps1'; Switch = '-SelfTest' },
         [pscustomobject]@{ Script = 'scripts/queue-proposer.ps1'; Switch = '-SelfTest' },
         [pscustomobject]@{ Script = 'scripts/queue-control.ps1'; Switch = '-SelfTest' },
@@ -1201,6 +1202,7 @@ function Invoke-GateSelfTests {
         Assert-Gate 'script-plan-queue-switches' ($missingSwitches.Count -eq 0) ("missing runner switches: " + ($missingSwitches -join ', '))
         $expectedCommands = @(
             @{ Script = 'scripts/test.ps1'; Switch = '-SelfTestJobTimeout' },
+            @{ Script = 'scripts/run-test-binaries.ps1'; Switch = '-SelfTest' },
             @{ Script = 'scripts/replay-scenarios.ps1'; Switch = '-SelfTest' },
             @{ Script = 'scripts/queue-proposer.ps1'; Switch = '-SelfTest' },
             @{ Script = 'scripts/queue-control.ps1'; Switch = '-SelfTest' },
@@ -1238,7 +1240,7 @@ function Invoke-GateSelfTests {
                     }))
             })
         Assert-Gate 'script-plan-commands' ($missingCommands.Count -eq 0) ("missing commands: " + (($missingCommands | ForEach-Object { "$($_.Script) $($_.Switch)" }) -join ', '))
-        Assert-Gate 'script-plan-command-count' ($planCommands.Count -eq 29) ("expected 29 script self-test commands; got $($planCommands.Count)")
+        Assert-Gate 'script-plan-command-count' ($planCommands.Count -eq 30) ("expected 30 script self-test commands; got $($planCommands.Count)")
         Assert-Gate 'script-plan-psscriptanalyzer' ([bool]$scriptPlan.RunPSScriptAnalyzer) 'the script self-test plan must run PSScriptAnalyzer'
     }
     $badRunner = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-bad-runner-' + [guid]::NewGuid().ToString('N') + '.ps1')
@@ -1332,14 +1334,76 @@ function Invoke-GateSelfTests {
     $unitNeedsOk = $ciUnitBlock -match '(?m)^    needs:\s*build_debug\s*$'
     $unitDownloadOk = $ciUnitBlock.Contains('Download debug binaries') -and
         $ciUnitBlock.Contains('flex-odbc-debug-binaries')
-    $unitPerfOk = $ciUnitBlock.Contains('Perf benchmark tests') -and
-        $ciUnitBlock.Contains('cargo test -p flex-odbc-perf -- --test-threads=1') -and
-        $ciUnitBlock.Contains('Perf DLL transport parity') -and
+    $unitPackages = @('flex-odbc', 'flex-odbc-proto', 'flex-odbc-server', 'flex-odbc-setup', 'flex-odbc-test-support', 'flex-odbc-perf')
+    $unitRunnerMatch = [regex]::Match($ciUnitBlock, '(?m)^\s*run:\s*\.\\scripts\\run-test-binaries\.ps1 -Package (.+)$')
+    $unitRunnerOk = $unitRunnerMatch.Success -and
+        (@($unitPackages | Where-Object { -not $unitRunnerMatch.Groups[1].Value.Contains("'$_'") }).Count -eq 0)
+    $unitSequentialCommands = @(
+        'cargo test -p flex-odbc --lib -- --test-threads=1',
+        'cargo test -p flex-odbc-proto -- --test-threads=1',
+        'cargo test -p flex-odbc-server -- --test-threads=1',
+        'cargo test -p flex-odbc-setup -- --test-threads=1',
+        'cargo test -p flex-odbc-test-support -- --test-threads=1',
+        'cargo test -p flex-odbc-perf -- --test-threads=1'
+    )
+    $unitNoSequentialOk = (@($unitSequentialCommands | Where-Object { $ciUnitBlock.Contains($_) }).Count -eq 0)
+    $unitPerfOk = $ciUnitBlock.Contains('Perf DLL transport parity') -and
         $ciUnitBlock.Contains('FLEX_ODBC_DLL') -and
         $ciUnitBlock.Contains('artifacts\flex_odbc_test.dll') -and
         $ciUnitBlock.Contains('cargo test -p flex-odbc-perf --test mock_acceptance dll_transport_parity -- --ignored --test-threads=1')
+    $unitKeepStepsOk = $ciUnitBlock.Contains('fetch-depth: 0') -and
+        $ciUnitBlock.Contains('Workspace member coverage guard') -and
+        $ciUnitBlock.Contains('restrict-launch-dacl.ps1') -and
+        $ciUnitBlock.Contains('Proto schema compatibility guard') -and
+        $ciUnitBlock.Contains('PROTO_COMPAT_BASE: origin/main') -and
+        $ciUnitBlock.Contains('cargo test -p flex-odbc-proto --test schema_compat -- --test-threads=1') -and
+        $ciUnitBlock.Contains('Assert an elevated runner') -and
+        $ciUnitBlock.Contains('FLEX_ODBC_REAL_TLS: "1"') -and
+        $ciUnitBlock.Contains('Remove any leftover test CA')
     $noPerfTestsJob = [string]::IsNullOrEmpty($ciPerfBlock)
-    Assert-Gate 'ci-unit-tests-keep-build-debug' ($unitNameOk -and $unitNeedsOk -and $unitDownloadOk -and $unitPerfOk -and $noPerfTestsJob) ("unit_test name Rust tests=$unitNameOk, needs build_debug=$unitNeedsOk, downloads debug binaries=$unitDownloadOk, runs perf and parity=$unitPerfOk, no perf_tests job=$noPerfTestsJob")
+    Assert-Gate 'ci-unit-tests-keep-build-debug' ($unitNameOk -and $unitNeedsOk -and $unitDownloadOk -and $unitRunnerOk -and $unitNoSequentialOk -and $unitPerfOk -and $unitKeepStepsOk -and $noPerfTestsJob) ("unit_test name Rust tests=$unitNameOk, needs build_debug=$unitNeedsOk, downloads debug binaries=$unitDownloadOk, runner packages=$unitRunnerOk, no sequential package commands=$unitNoSequentialOk, perf parity=$unitPerfOk, kept steps=$unitKeepStepsOk, no perf_tests job=$noPerfTestsJob")
+
+    $ciConformanceBlock = [string](Get-CiYamlJobBlock $ciText 'conformance')
+    $conformanceRunnerOk = $ciConformanceBlock.Contains('cargo test -p flex-odbc-test-harness --no-run') -and
+        $ciConformanceBlock.Contains('restrict-launch-dacl.ps1 -Executable') -and
+        $ciConformanceBlock.Contains('.\scripts\run-test-binaries.ps1 -Package flex-odbc-test-harness') -and
+        ($ciConformanceBlock -notmatch '(?m)^\s*run:\s*cargo test -p flex-odbc-test-harness -- --test-threads=1\s*$')
+    Assert-Gate 'ci-conformance-uses-test-runner' $conformanceRunnerOk 'conformance must keep the harness build and DACL steps and run the harness through scripts/run-test-binaries.ps1'
+
+    $ciAbiBlock = [string](Get-CiYamlJobBlock $ciText 'abi_test')
+    $abiReleaseExportOk = $ciAbiBlock.Contains('Release DLL export table') -and
+        $ciAbiBlock.Contains('FLEX_ODBC_DLL: ${{ github.workspace }}\artifacts\flex_odbc.dll') -and
+        $ciAbiBlock.Contains('cargo test -p flex-odbc-abi-tests --test export_table -- --test-threads=1')
+    $abiRunnerIndex = $ciAbiBlock.IndexOf('.\scripts\run-test-binaries.ps1 -Package flex-odbc-abi-tests')
+    $abiDmIndex = $ciAbiBlock.IndexOf('Driver Manager tier')
+    $abiRunnerOk = ($abiRunnerIndex -ge 0) -and
+        $ciAbiBlock.Contains('FLEX_ODBC_DLL: ${{ github.workspace }}\artifacts\flex_odbc_test.dll') -and
+        $ciAbiBlock.Contains('FLEX_ODBC_SETUP_DLL: ${{ github.workspace }}\artifacts\flex_odbc_setup.dll') -and
+        $ciAbiBlock.Contains('-Env @{ FLEX_ODBC_DLL = $env:FLEX_ODBC_DLL; FLEX_ODBC_SETUP_DLL = $env:FLEX_ODBC_SETUP_DLL }') -and
+        ($ciAbiBlock -notmatch '(?m)^\s*run:\s*cargo test -p flex-odbc-abi-tests -- --test-threads=1\s*$') -and
+        $abiRunnerIndex -lt $abiDmIndex -and
+        $ciAbiBlock.Contains('.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup')
+    Assert-Gate 'ci-abi-uses-test-runner' ($abiReleaseExportOk -and $abiRunnerOk) ("release export table=$abiReleaseExportOk; runner=$abiRunnerOk (runner index=$abiRunnerIndex, dm index=$abiDmIndex)")
+
+    $ciSelfRunnerOk = $ciScriptsSelfBlock.Contains('.\scripts\run-test-binaries.ps1') -and
+        ($ciScriptsSelfBlock -match "run-test-binaries\.ps1'\s*,\s*'SelfTest'")
+    Assert-Gate 'ci-selftest-runs-test-runner' $ciSelfRunnerOk 'scripts_selftest must run .\scripts\run-test-binaries.ps1 with SelfTest'
+
+    $testRunnerPath = Join-Path $RepoRoot 'scripts\run-test-binaries.ps1'
+    $testRunnerText = ''
+    if (Test-Path -LiteralPath $testRunnerPath) { $testRunnerText = Get-Content -Raw -LiteralPath $testRunnerPath }
+    $testScriptText = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot 'scripts\test.ps1')
+    $requiredTailTargets = @('flex_odbc', 'launch', 'multi_driver_key', 'teardown_deadline', 'async_execution', 'launch_material_channel')
+    $tailTargetsOk = (@($requiredTailTargets | Where-Object { $testRunnerText -notmatch ("['`"]" + [regex]::Escape($_) + "['`"]") }).Count -eq 0)
+    $runnerWiringOk = ($testRunnerText -match '\[int\]\$Throttle\s*=\s*3') -and
+        ($testRunnerText -match '\[switch\]\$SelfTest') -and
+        ($testRunnerText -match 'function Assert-NoDocTests') -and
+        ($testRunnerText -match 'function Select-SerialTailBinaries') -and
+        ($testScriptText -match '\[int\]\$Throttle\s*=\s*3') -and
+        $testScriptText.Contains('run-test-binaries.ps1') -and
+        $testScriptText.Contains('PackageTimeoutSeconds') -and
+        $testScriptText.Contains('HarnessTimeoutSeconds')
+    Assert-Gate 'test-runner-wiring' ($tailTargetsOk -and $runnerWiringOk) ("serial tail targets=$tailTargetsOk; runner wiring=$runnerWiringOk")
 
     $ciJobNames = @(Get-CiYamlJobNames $ciText)
     $missingTimeout = @()

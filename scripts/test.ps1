@@ -4,10 +4,12 @@
 # redirected stderr into error records, and $ErrorActionPreference Stop would
 # then abort a cargo that exited 0. Gate on $LASTEXITCODE instead.
 #
-# -Parallel runs the independent test tiers, each harness test target, and the
-# harness tiers in separate processes, throttled to -Throttle at a time. This
+# -Parallel runs the package and harness test binaries through
+# scripts/run-test-binaries.ps1 (the same runner CI uses), throttled to
+# -Throttle at a time, and then the harness matrix in separate processes. This
 # script defaults to the sequential run; gate.ps1 passes -Parallel by default.
-# The parallel mode covers the same tiers and is for local iteration.
+# The default -Throttle is 3; use 2 when lane runners share the machine. The
+# parallel mode covers the same tiers and is for local iteration.
 #
 # Every sample tier launches the harness through scripts/harness-invocation.ps1,
 # which hands one CRT-escaped command line to ProcessStartInfo, so a quoted
@@ -22,7 +24,7 @@
 # that contention.
 param(
     [switch]$Parallel,
-    [int]$Throttle = 4,
+    [int]$Throttle = 3,
     # Per-job wall-clock bound for the parallel tiers. -1 keeps the defaults
     # (package jobs 900 s, harness tiers 1200 s); 0 disables the bound.
     [int]$JobTimeoutSeconds = -1,
@@ -139,7 +141,7 @@ function Invoke-ParallelJobs {
     # otherwise `-JobTimeoutSeconds` applies (0 means no bound).
     param(
         [array]$Jobs,
-        [int]$Throttle = 4,
+        [int]$Throttle = 3,
         [string]$RepoRoot,
         [string]$LogRoot,
         [int]$JobTimeoutSeconds = 0
@@ -385,53 +387,11 @@ function Invoke-TestTiers {
     $packageTimeout = if ($JobTimeoutSeconds -ge 0) { $JobTimeoutSeconds } else { 900 }
     $harnessTimeout = if ($JobTimeoutSeconds -ge 0) { $JobTimeoutSeconds } else { 1200 }
 
-    Write-Host "Compiling all test targets..." -ForegroundColor Cyan
-    cargo test -q --workspace --exclude flex-odbc-perf --no-run
-    if ($LASTEXITCODE -ne 0) {
-        throw "cargo test --workspace --no-run failed with exit code $LASTEXITCODE"
-    }
-
-    # The harness package is most of the test time and its targets run one
-    # after another under a single cargo invocation. Run each target as its
-    # own process instead so the gRPC, replay, and deadline tiers overlap.
-    # Stdout is captured through a file so native stderr stays unredirected
-    # (see the header).
-    $harnessRoot = Join-Path $RepoRoot "test-harness"
-    $harnessJobs = @()
-    $seenExecutables = @{}
-    $artifactFile = [System.IO.Path]::GetTempFileName()
-    try {
-        cargo test -p flex-odbc-test-harness --no-run --message-format=json |
-            Out-File -FilePath $artifactFile -Encoding utf8
-        if ($LASTEXITCODE -ne 0) {
-            throw "cargo test -p flex-odbc-test-harness --no-run failed with exit code $LASTEXITCODE"
-        }
-        $artifactLines = Get-Content $artifactFile
-    } finally {
-        Remove-Item $artifactFile -Force -ErrorAction SilentlyContinue
-    }
-    foreach ($line in $artifactLines) {
-        $artifact = $null
-        try { $artifact = $line | ConvertFrom-Json } catch { continue }
-        if ($artifact.reason -ne 'compiler-artifact') { continue }
-        if (-not $artifact.executable) { continue }
-        if (-not $artifact.profile.test) { continue }
-        if ($seenExecutables.ContainsKey($artifact.executable)) { continue }
-        $seenExecutables[$artifact.executable] = $true
-        $harnessJobs += @{
-            Name             = "harness-$($artifact.target.name)"
-            FilePath         = $artifact.executable
-            Args             = @('--test-threads=1')
-            WorkingDirectory = $harnessRoot
-            TimeoutSeconds   = $harnessTimeout
-        }
-    }
-
-    # Start the longest tiers first so the throttle's tail stays short.
-    $slowFirst = @('grpc_conformance', 'function_baseline_replay', 'cancel', 'teardown_deadline', 'ipc_deadline')
-    $slowJobs = @($harnessJobs | Where-Object { $slowFirst -contains ($_.Name -replace '^harness-', '') })
-    $otherHarnessJobs = @($harnessJobs | Where-Object { $slowFirst -notcontains ($_.Name -replace '^harness-', '') })
-
+    # One runner invocation covers the harness and the local package set. The
+    # runner discovers every selected package's test binaries with a single
+    # `cargo test --no-run --message-format=json` pass, so there is no separate
+    # precompile here. flex-odbc-perf stays CI-only; the serial tail and
+    # slow-first ordering live in scripts/run-test-binaries.ps1.
     $packages = @(
         'flex-odbc',
         'flex-odbc-abi-tests',
@@ -440,23 +400,32 @@ function Invoke-TestTiers {
         'flex-odbc-proto',
         'flex-odbc-rust-sample',
         'flex-odbc-server',
-        'flex-odbc-setup'
+        'flex-odbc-setup',
+        'flex-odbc-test-harness'
     )
-    $packageJobs = foreach ($package in $packages) {
-        $job = @{
-            Name           = "test-$package"
-            FilePath       = 'cargo'
-            Args           = @('test', '-q', '-p', $package, '--', '--test-threads=1')
-            TimeoutSeconds = $packageTimeout
-        }
-        if ($package -eq 'flex-odbc-proto' -and $env:PROTO_COMPAT_BASE) {
-            $job.Env = @{ PROTO_COMPAT_BASE = $env:PROTO_COMPAT_BASE }
-        }
-        $job
+    $runnerPath = Join-Path $PSScriptRoot 'run-test-binaries.ps1'
+    $runnerArguments = @{
+        Package               = $packages
+        Throttle              = $Throttle
+        PackageTimeoutSeconds = $packageTimeout
+        HarnessTimeoutSeconds = $harnessTimeout
+        RepoRoot              = $RepoRoot
     }
-
-    $jobs = @($slowJobs) + @($packageJobs) + @($otherHarnessJobs)
-    $null = Invoke-ParallelJobs -Jobs $jobs -Throttle $Throttle -RepoRoot $RepoRoot
+    # The local run pins the test DLL for every job (the same process-wide
+    # value `test.ps1` sets before the suite); the runner strips inherited
+    # FLEX_ODBC_DLL unless it is passed explicitly.
+    $dll = [Environment]::GetEnvironmentVariable('FLEX_ODBC_DLL')
+    if ($dll) {
+        $runnerArguments.Env = @{ FLEX_ODBC_DLL = $dll }
+    }
+    $protoBase = [Environment]::GetEnvironmentVariable('PROTO_COMPAT_BASE')
+    if ($protoBase) {
+        $runnerArguments.PackageEnv = @{ 'flex-odbc-proto' = @{ PROTO_COMPAT_BASE = $protoBase } }
+    }
+    & $runnerPath @runnerArguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "run-test-binaries.ps1 failed with exit code $LASTEXITCODE"
+    }
 }
 
 function Invoke-HarnessMatrix {

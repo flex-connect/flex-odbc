@@ -364,7 +364,8 @@ connection-string and DSN attributes; there is no `Authentication` selector.
 ```
 
 That script builds the release driver, the mock sidecar, and the samples, runs
-`cargo test --workspace --exclude flex-odbc-perf -- --test-threads=1`, and
+the workspace tests in the default sequential mode
+(`cargo test --workspace --exclude flex-odbc-perf -- --test-threads=1`), and
 verifies with `dumpbin /exports` that all 96 ODBC entrypoints listed in
 `sdk/abi-tests/exported-symbols.txt` are exported. It then runs the harness
 golden tiers: the lifecycle plus `--queries --case customer_types --case
@@ -375,11 +376,17 @@ The gRPC TLS tiers load the feature-enabled test DLL built in
 [Building](#building) (`target\test-dll\debug\flex_odbc.dll`); a release DLL is
 never used for a TLS conformance run.
 
-`-Parallel` runs the package tests, each harness test target, and the harness
-matrix as separate processes, at most `-Throttle` (default 4) at a time. Every
-parallel job has a wall-clock bound: package jobs 900 s and harness tiers
-1200 s; `-JobTimeoutSeconds <n>` overrides both (`0` disables). A job past its
-bound is killed as a process tree and fails with exit `124`.
+`-Parallel` runs the package and harness test binaries through
+`scripts/run-test-binaries.ps1` (the same runner CI uses) and then the harness
+matrix as separate processes, at most `-Throttle` (default 3; use 2 when lane
+runners share the machine) at a time. The runner builds one discovery pass, runs
+a parallel wave, then a serial tail one binary at a time for the
+deadline/timing-sensitive targets. Every job has a wall-clock bound: package
+jobs 900 s and harness tiers 1200 s; `-JobTimeoutSeconds <n>` overrides both
+(`0` disables). A job past its bound is killed as a process tree and fails with
+exit `124`; failures are reported after all jobs finish. The runner itself has
+`-SelfTest` and rejects any doc test found in a selected package (the binary
+runner does not run doc tests).
 
 `-BuildOnly` builds the harness, mock sidecar, and `target\debug\rust-sidecar.exe`
 and exits before the suite; `-SkipBuild` reuses existing artifacts and requires
@@ -398,6 +405,7 @@ Other tiers (sample tests are in [Sample tests](#sample-tests)):
 .\scripts\replay-scenarios.ps1 -Parallel                          # E2E replay (CI-only)
 .\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup       # Driver Manager (CI-only)
 .\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup -ClientSimulator  # DM-backed E2E replay
+.\scripts\run-test-binaries.ps1 -Package flex-odbc-test-harness   # conformance binaries in processes
 cargo test -p client-simulator -- --test-threads=1                # client simulator crate
 cargo test -p flex-odbc-test-harness                              # baseline JSON validation
 ```
@@ -473,8 +481,8 @@ cargo build -p flex-odbc-test-harness
 
 `tools/perf` (package `flex-odbc-perf`, ADR 0016) is a workspace member.
 `scripts/gate.ps1` lints it with the workspace, `scripts/test.ps1` excludes it
-from its `cargo test --workspace` runs, and CI's `Rust tests` (`unit_test`) job
-runs its tests as the `Perf benchmark tests` step. Build and run it explicitly:
+from its local runs, and CI's `Rust tests` (`unit_test`) job runs its test
+binaries through `scripts/run-test-binaries.ps1`. Build and run it explicitly:
 
 ```powershell
 cargo run -q -p flex-odbc-perf -- --local

@@ -151,6 +151,11 @@ Out of scope:
   (`flex-odbc-debug-binaries`), and the `Perf DLL transport parity` step
   (`FLEX_ODBC_DLL: ${{ github.workspace }}\artifacts\flex_odbc_test.dll`,
   `cargo test -p flex-odbc-perf --test mock_acceptance dll_transport_parity -- --ignored --test-threads=1`).
+- CI028 update: the package test binaries (including `flex-odbc-perf`) run in
+  `.\scripts\run-test-binaries.ps1 -Package 'flex-odbc','flex-odbc-proto','flex-odbc-server','flex-odbc-setup','flex-odbc-test-support','flex-odbc-perf'`
+  instead of six sequential `cargo test` steps; the workspace guard, DACL step,
+  perf parity step, proto schema guard, elevated-runner assert, TLS 307 step,
+  and CA cleanup stay.
 - Rationale (note 2027-01-01: the cache key now hashes `Cargo.lock`, every
   `Cargo.toml`, and `rust-toolchain.toml`): `build_debug` is the only saver of
   the debug target cache (`cargo-debug-<lock/manifest/toolchain hash>`); a
@@ -160,8 +165,9 @@ Out of scope:
 
 ### CI3 — Perf benchmark tests stay in Unit tests (wontfix)
 
-- No `perf_tests` job. `unit_test` keeps the `Perf benchmark tests` step
-  (`cargo test -p flex-odbc-perf -- --test-threads=1`).
+- No `perf_tests` job. `unit_test` runs the `flex-odbc-perf` test binaries
+  through the shared `scripts/run-test-binaries.ps1` runner (previously the
+  `Perf benchmark tests` step, `cargo test -p flex-odbc-perf -- --test-threads=1`).
 - Rationale: the existing `perf` job (`Performance benchmark`) is the
   measurement job; a separate `perf_tests` job with `needs: changes` would miss
   the debug target cache saved by `build_debug`.
@@ -294,10 +300,12 @@ CI1-CI11 cases (existing, updated where needed):
   `Test-RustSurfaceDoc` false.
 - `ci-unit-tests-keep-build-debug`: `unit_test` block has `name: Rust tests`,
   `needs: build_debug`,
-  `Download debug binaries`/`flex-odbc-debug-binaries`, `Perf benchmark
-  tests`/`cargo test -p flex-odbc-perf -- --test-threads=1`, and `Perf DLL
-  transport parity`/`FLEX_ODBC_DLL`/`artifacts\flex_odbc_test.dll`/the
-  `dll_transport_parity` command; no `perf_tests` job exists.
+  `Download debug binaries`/`flex-odbc-debug-binaries`, the shared runner
+  command over the six tested packages, no sequential package `cargo test`
+  commands, `Perf DLL transport parity`/`FLEX_ODBC_DLL`/
+  `artifacts\flex_odbc_test.dll`/the `dll_transport_parity` command, and the
+  kept workspace guard, DACL, schema guard, elevated-runner assert, and CA
+  cleanup steps; no `perf_tests` job exists.
 - `ci-jobs-timeout-minutes`: every job block under `jobs:` has
   `timeout-minutes: <int>`; `changes` is 1; `samples_rust`/`samples_csharp`/
   `samples_java` are 5; `queue_runner_selftest` is 10.
