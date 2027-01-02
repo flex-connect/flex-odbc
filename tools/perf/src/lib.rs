@@ -426,6 +426,7 @@ mod tests {
             "--skip-lob",
             "--serve",
             "--help",
+            "-h",
         ] {
             assert!(!cli::flag_takes_value(flag), "{flag} takes no value");
         }

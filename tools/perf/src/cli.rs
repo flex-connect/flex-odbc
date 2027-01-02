@@ -479,3 +479,17 @@ fn parse_count(flag: &str, value: &OsString, minimum: usize) -> Result<usize, St
     }
     usize::try_from(parsed).map_err(|_| format!("{flag} value {parsed} is out of range"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_value_rejects_flag_without_value() {
+        let args = vec![OsString::from("--local")];
+        let mut index = 0;
+        let error = next_value(&args, &mut index, "--local").expect_err("a usage error");
+        assert_eq!(error, "--local does not take a value");
+        assert_eq!(index, 0);
+    }
+}

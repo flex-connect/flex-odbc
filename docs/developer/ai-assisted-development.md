@@ -541,10 +541,11 @@ The quality gate is one command:
 ```
 
 It runs `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
--- -D warnings`, and `.\scripts\test.ps1`, which builds the release DLL, the
-mock sidecar, and the samples, runs the suite and the golden `--replay` /
-`--queries` tiers, and checks the export table. Individual tiers during
-iteration are documented in `CLAUDE.md`.
+-- -D warnings`, the same fmt and clippy checks for
+`installer\custom-action\Cargo.toml`, and `.\scripts\test.ps1`, which builds the
+release DLL, the mock sidecar, and the samples, runs the suite and the golden
+`--replay` / `--queries` tiers, and checks the export table. Individual tiers
+during iteration are documented in `CLAUDE.md`.
 
 ## 8. Safety rails
 

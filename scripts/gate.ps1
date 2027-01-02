@@ -1698,6 +1698,11 @@ function Invoke-GateSelfTests {
         $ciLintCustomClippyOk -and $ciLintNoInlineOk -and $ciLintConsumersCleanOk -and
         $ciLintOtherJobsCleanOk) ("name=$ciLintNameOk needs=$ciLintNeedsOk if=$ciLintIfOk runner=$ciLintRunnerOk timeout=$ciLintTimeoutOk checkout=$ciLintCheckoutOk components=$ciLintComponentsOk cache=$ciLintCacheOk fmt=$ciLintWorkspaceFmtOk clippy=$ciLintWorkspaceClippyOk custom_fmt=$ciLintCustomFmtOk custom_clippy=$ciLintCustomClippyOk no_inline=$ciLintNoInlineOk consumers_clean=$ciLintConsumersCleanOk other_jobs_clean=$ciLintOtherJobsCleanOk")
 
+    $gateLintText = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'gate.ps1')
+    $gateLintCustomFmtOk = $gateLintText -match '(?m)^\s*cargo fmt --manifest-path installer\\custom-action\\Cargo\.toml -- --check\s*$'
+    $gateLintCustomClippyOk = $gateLintText -match '(?m)^\s*cargo clippy --manifest-path installer\\custom-action\\Cargo\.toml -- -D warnings\s*$'
+    Assert-Gate 'gate-lint-custom-action' ($gateLintCustomFmtOk -and $gateLintCustomClippyOk) ("custom_fmt=$gateLintCustomFmtOk custom_clippy=$gateLintCustomClippyOk")
+
     # CI008-rust-sample-rebuilds-sidecar: samples_rust uses the staged rust-sidecar.exe instead of rebuilding.
     $samplesRustBlock = [string](Get-CiYamlJobBlock $ciText 'samples_rust')
     $samplesRustOk = ($samplesRustBlock -notmatch 'Build Rust sample') -and
