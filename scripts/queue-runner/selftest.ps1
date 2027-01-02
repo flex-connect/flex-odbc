@@ -3521,6 +3521,207 @@ function Invoke-ToolingSelfTests {
     # rather than asserted on source text.
     Write-Host 'PASS mailbox-folder'
 
+    # --- mailbox-reuse ------------------------------------------------------
+    # A reused task id starts fresh when its task record has no
+    # mailbox_initialized flag: leftovers from a failed cleanup are removed.
+    # A retry or resume whose record has mailbox_initialized keeps messages.
+    $reuseTemp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-mailbox-reuse-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $reuseTemp | Out-Null
+    $savedReuseQueuePath = $script:QueuePath
+    try {
+        $script:QueuePath = Join-Path $reuseTemp 'tasks.json'
+        Assert-TlTrue ([bool](Get-Command 'Initialize-TaskMailboxForClaim' -ErrorAction SilentlyContinue)) 'mailbox-reuse' 'a claim-init mailbox helper exists'
+        $reuseDir = Initialize-TaskMailbox 'task-reused'
+        $reuseStale = Join-Path $reuseDir '0001-task-coder-spec-defect.md'
+        Set-Content -LiteralPath $reuseStale -Value 'stale' -Encoding utf8
+        $claimDir = Initialize-TaskMailboxForClaim -Task ([pscustomobject]@{ id = 'task-reused' })
+        Assert-TlEqual $claimDir (Get-TaskMailboxDirectory 'task-reused') 'mailbox-reuse' 'the claim-init helper returns the per-task msgs folder'
+        Assert-TlTrue (Test-Path -LiteralPath $claimDir) 'mailbox-reuse' 'the claim-init helper creates the msgs folder'
+        Assert-TlTrue (-not (Test-Path -LiteralPath $reuseStale)) 'mailbox-reuse' 'a reused task id without mailbox_initialized starts fresh and drops leftover messages'
+        $retryFile = Join-Path $claimDir '0001-task-coder-spec-defect.md'
+        Set-Content -LiteralPath $retryFile -Value 'kept' -Encoding utf8
+        Initialize-TaskMailboxForClaim -Task ([pscustomobject]@{ id = 'task-reused'; mailbox_initialized = $true }) | Out-Null
+        Assert-TlTrue (Test-Path -LiteralPath $retryFile) 'mailbox-reuse' 'a retry with mailbox_initialized keeps existing messages'
+        $falseFlagDir = Initialize-TaskMailbox 'task-false-flag'
+        $falseStale = Join-Path $falseFlagDir '0001-task-coder-spec-defect.md'
+        Set-Content -LiteralPath $falseStale -Value 'stale' -Encoding utf8
+        Initialize-TaskMailboxForClaim -Task ([pscustomobject]@{ id = 'task-false-flag'; mailbox_initialized = $false }) | Out-Null
+        Assert-TlTrue (-not (Test-Path -LiteralPath $falseStale)) 'mailbox-reuse' 'a false mailbox_initialized flag also starts fresh'
+        $newClaimDir = Initialize-TaskMailboxForClaim -Task ([pscustomobject]@{ id = 'task-new-claim' })
+        Assert-TlTrue (Test-Path -LiteralPath $newClaimDir) 'mailbox-reuse' 'a first claim with no folder creates the mailbox folder'
+        Assert-TlEqual (Initialize-TaskMailboxForClaim -Task ([pscustomobject]@{ id = '..' })) '' 'mailbox-reuse' 'the claim-init helper rejects an all-dots task id'
+    } finally {
+        $script:QueuePath = $savedReuseQueuePath
+        Remove-Item -LiteralPath $reuseTemp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host 'PASS mailbox-reuse'
+
+    # --- mailbox-win-id -----------------------------------------------------
+    # Trailing-dot and reserved Windows device names cannot collide with a
+    # plain id or resolve to a Windows device name.
+    $winTemp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-mailbox-win-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $winTemp | Out-Null
+    $savedWinQueuePath = $script:QueuePath
+    try {
+        $script:QueuePath = Join-Path $winTemp 'tasks.json'
+        $reservedPattern = '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$'
+        $plainId = Get-TaskMailboxId 'task'
+        $dotId = Get-TaskMailboxId 'task.'
+        Assert-TlTrue ($plainId -and $dotId) 'mailbox-win-id' 'task and task. both get a mailbox id'
+        Assert-TlTrue ($dotId -ne $plainId) 'mailbox-win-id' 'task. and task get distinct mailbox ids'
+        Assert-TlTrue ($dotId -notmatch '\.$') 'mailbox-win-id' 'a trailing-dot id loses the trailing dot in the mailbox folder name'
+        Assert-TlTrue ((Get-TaskMailboxDirectory 'task.') -ne (Get-TaskMailboxDirectory 'task')) 'mailbox-win-id' 'task. and task get distinct mailbox folders'
+        $logDot = Get-SafeTaskLogId 'task.'
+        Assert-TlTrue ($logDot -and $logDot -notmatch '[. ]$') 'mailbox-win-id' 'Get-SafeTaskLogId does not end with a trailing dot'
+        foreach ($reserved in @('CON', 'PRN', 'AUX', 'NUL', 'COM1', 'COM9', 'LPT1', 'LPT9', 'con', 'com1', 'lpt9', 'CON.txt', 'aux.c', 'NUL.any')) {
+            $safe = Get-SafeTaskLogId $reserved
+            $safeStem = ($safe -split '\.')[0]
+            Assert-TlTrue ($safe -and $safe -notmatch '[. ]$') 'mailbox-win-id' ("Get-SafeTaskLogId '{0}' returns a name without a trailing dot" -f $reserved)
+            Assert-TlTrue ($safeStem -notmatch $reservedPattern) 'mailbox-win-id' ("Get-SafeTaskLogId '{0}' is not a reserved Windows device name" -f $reserved)
+            $mbId = Get-TaskMailboxId $reserved
+            $mbStem = ($mbId -split '\.')[0]
+            Assert-TlTrue ($mbId -and $mbId -notmatch '[. ]$') 'mailbox-win-id' ("Get-TaskMailboxId '{0}' returns a name without a trailing dot" -f $reserved)
+            Assert-TlTrue ($mbStem -notmatch $reservedPattern) 'mailbox-win-id' ("Get-TaskMailboxId '{0}' is not a reserved Windows device name" -f $reserved)
+            Assert-TlTrue ((Get-TaskMailboxDirectory $reserved) -ne '') 'mailbox-win-id' ("Get-TaskMailboxDirectory '{0}' returns a safe folder" -f $reserved)
+        }
+        Assert-TlTrue ((Get-TaskMailboxId 'CON') -ne (Get-TaskMailboxId 'con')) 'mailbox-win-id' 'reserved names differing only by case get distinct mailbox ids'
+        foreach ($dotIdName in @('.', '..', '...')) {
+            Assert-TlEqual (Get-TaskMailboxId $dotIdName) '' 'mailbox-win-id' ("the all-dots task id '{0}' has no mailbox id" -f $dotIdName)
+            Assert-TlEqual (Get-TaskMailboxDirectory $dotIdName) '' 'mailbox-win-id' ("the all-dots task id '{0}' has no mailbox folder" -f $dotIdName)
+        }
+    } finally {
+        $script:QueuePath = $savedWinQueuePath
+        Remove-Item -LiteralPath $winTemp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host 'PASS mailbox-win-id'
+
+    # --- mailbox-severity ---------------------------------------------------
+    # Finding severity is lowercase low|medium|high|critical. Invalid or
+    # missing severity is rejected by both the writer and reviewer persist.
+    $sevTemp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-mailbox-sev-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $sevTemp | Out-Null
+    $savedSevQueuePath = $script:QueuePath
+    try {
+        $script:QueuePath = Join-Path $sevTemp 'tasks.json'
+        foreach ($sev in @('low', 'medium', 'high', 'critical')) {
+            $sevPath = Write-TaskMailboxMessage -TaskId 'task-sev' -From 'task-reviewer' -To 'task-architect' -Type 'finding' -Refs 'a:1' -Body ("finding " + $sev) -Severity $sev -Size 'small'
+            $sevParsed = ConvertFrom-TaskMailboxMessage $sevPath
+            Assert-TlEqual $sevParsed.severity $sev 'mailbox-severity' ("Write-TaskMailboxMessage accepts severity '{0}' and it round-trips" -f $sev)
+        }
+        $sevDir = Get-TaskMailboxDirectory 'task-sev'
+        $sevBefore = @(Get-ChildItem -LiteralPath $sevDir -File -ErrorAction SilentlyContinue).Count
+        foreach ($bad in @('', 'Low', 'HIGH', 'Critical', 'severe', 'info', 'medium ')) {
+            $threw = $false
+            try { [void](Write-TaskMailboxMessage -TaskId 'task-sev' -From 'task-reviewer' -To 'task-architect' -Type 'finding' -Refs 'a:1' -Body 'bad' -Severity $bad -Size 'small') } catch { $threw = $true }
+            Assert-TlTrue $threw 'mailbox-severity' ("Write-TaskMailboxMessage rejects finding severity '{0}'" -f $bad)
+        }
+        $sevAfter = @(Get-ChildItem -LiteralPath $sevDir -File -ErrorAction SilentlyContinue).Count
+        Assert-TlEqual $sevAfter $sevBefore 'mailbox-severity' 'a rejected severity writes no message file'
+        $validReport = @(
+            '```mailbox'
+            'from: task-reviewer'
+            'to: task-architect'
+            'type: finding'
+            'refs: sdk/src/lib.rs:30 commit:abc1234'
+            'severity: medium'
+            'size: small'
+            ''
+            'a valid medium finding'
+            '```'
+        ) -join "`n"
+        $persistedSev = @(Save-ReviewerMailboxFindings -TaskId 'task-sev' -Report $validReport)
+        Assert-TlEqual $persistedSev.Count 1 'mailbox-severity' 'Save-ReviewerMailboxFindings persists a finding with severity medium'
+        Assert-TlEqual (ConvertFrom-TaskMailboxMessage $persistedSev[0]).severity 'medium' 'mailbox-severity' 'the persisted finding keeps severity medium'
+        foreach ($sevLine in @('severity: Low', 'severity: HIGH', 'severity: bogus', 'severity:')) {
+            $badReport = @(
+                '```mailbox'
+                'from: task-reviewer'
+                'to: task-architect'
+                'type: finding'
+                'refs: sdk/src/lib.rs:31 commit:abc1234'
+                $sevLine
+                'size: small'
+                ''
+                ('a finding with ' + $sevLine)
+                '```'
+            ) -join "`n"
+            $threw = $false
+            try { [void](Save-ReviewerMailboxFindings -TaskId 'task-sev' -Report $badReport) } catch { $threw = $true }
+            Assert-TlTrue $threw 'mailbox-severity' ("Save-ReviewerMailboxFindings rejects '{0}'" -f $sevLine)
+        }
+        $missingSevReport = @(
+            '```mailbox'
+            'from: task-reviewer'
+            'to: task-architect'
+            'type: finding'
+            'refs: sdk/src/lib.rs:32 commit:abc1234'
+            'size: small'
+            ''
+            'a finding with no severity line'
+            '```'
+        ) -join "`n"
+        $threw = $false
+        try { [void](Save-ReviewerMailboxFindings -TaskId 'task-sev' -Report $missingSevReport) } catch { $threw = $true }
+        Assert-TlTrue $threw 'mailbox-severity' 'Save-ReviewerMailboxFindings rejects a finding with missing severity'
+    } finally {
+        $script:QueuePath = $savedSevQueuePath
+        Remove-Item -LiteralPath $sevTemp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host 'PASS mailbox-severity'
+
+    # --- mailbox-fields -----------------------------------------------------
+    # attempt, round, and in_reply_to are separate message fields, written by
+    # Write-TaskMailboxMessage and parsed by both readers and reviewer persist.
+    $fieldsTemp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-mailbox-fields-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $fieldsTemp | Out-Null
+    $savedFieldsQueuePath = $script:QueuePath
+    try {
+        $script:QueuePath = Join-Path $fieldsTemp 'tasks.json'
+        $replyTo = '0000-task-architect-decision.md'
+        $fieldsPath = Write-TaskMailboxMessage -TaskId 'task-fields' -From 'task-coder' -To 'task-architect' -Type 'spec-defect' -Refs 'spec.md:3 commit:abc' -Body 'question' -Attempt 2 -Round 1 -InReplyTo $replyTo
+        $fieldsRaw = Get-Content -LiteralPath $fieldsPath -Raw
+        Assert-TlTrue ($fieldsRaw -match '(?m)^attempt: 2\r?$') 'mailbox-fields' 'the message file carries attempt: 2'
+        Assert-TlTrue ($fieldsRaw -match '(?m)^round: 1\r?$') 'mailbox-fields' 'the message file carries round: 1'
+        Assert-TlTrue ($fieldsRaw -match ('(?m)^in_reply_to: ' + [regex]::Escape($replyTo) + '\r?$')) 'mailbox-fields' 'the message file carries in_reply_to'
+        $fieldsParsed = ConvertFrom-TaskMailboxMessage $fieldsPath
+        Assert-TlEqual ([string]$fieldsParsed.attempt) '2' 'mailbox-fields' 'ConvertFrom-TaskMailboxMessage reads attempt'
+        Assert-TlEqual ([string]$fieldsParsed.round) '1' 'mailbox-fields' 'ConvertFrom-TaskMailboxMessage reads round'
+        Assert-TlEqual $fieldsParsed.in_reply_to $replyTo 'mailbox-fields' 'ConvertFrom-TaskMailboxMessage reads in_reply_to'
+        $textParsed = ConvertFrom-TaskMailboxText ("from: task-coder`nto: task-tester`ntype: revision`nrefs: spec.md:3`nattempt: 3`nround: 2`nin_reply_to: 0002-task-tester-revision.md`n`nbody")
+        Assert-TlEqual ([string]$textParsed.attempt) '3' 'mailbox-fields' 'ConvertFrom-TaskMailboxText reads attempt'
+        Assert-TlEqual ([string]$textParsed.round) '2' 'mailbox-fields' 'ConvertFrom-TaskMailboxText reads round'
+        Assert-TlEqual $textParsed.in_reply_to '0002-task-tester-revision.md' 'mailbox-fields' 'ConvertFrom-TaskMailboxText reads in_reply_to'
+        $plainPath = Write-TaskMailboxMessage -TaskId 'task-fields' -From 'task-coder' -To 'task-tester' -Type 'revision' -Refs 'r' -Body 'plain'
+        $plainParsed = ConvertFrom-TaskMailboxMessage $plainPath
+        Assert-TlEqual $plainParsed.type 'revision' 'mailbox-fields' 'a message without the optional fields still parses'
+        Assert-TlTrue (-not $plainParsed.in_reply_to) 'mailbox-fields' 'an omitted in_reply_to stays empty'
+        $fieldsReport = @(
+            '```mailbox'
+            'from: task-reviewer'
+            'to: task-architect'
+            'type: finding'
+            'refs: sdk/src/lib.rs:40 commit:abc1234'
+            'severity: low'
+            'size: trivial'
+            'attempt: 1'
+            'round: 2'
+            'in_reply_to: 0000-task-architect-decision.md'
+            ''
+            'reviewer finding with reply fields'
+            '```'
+        ) -join "`n"
+        $persistedFields = @(Save-ReviewerMailboxFindings -TaskId 'task-fields' -Report $fieldsReport)
+        Assert-TlEqual $persistedFields.Count 1 'mailbox-fields' 'Save-ReviewerMailboxFindings persists a finding with reply fields'
+        $reviewParsed = ConvertFrom-TaskMailboxMessage $persistedFields[0]
+        Assert-TlEqual ([string]$reviewParsed.attempt) '1' 'mailbox-fields' 'the persisted finding keeps attempt'
+        Assert-TlEqual ([string]$reviewParsed.round) '2' 'mailbox-fields' 'the persisted finding keeps round'
+        Assert-TlEqual $reviewParsed.in_reply_to '0000-task-architect-decision.md' 'mailbox-fields' 'the persisted finding keeps in_reply_to'
+    } finally {
+        $script:QueuePath = $savedFieldsQueuePath
+        Remove-Item -LiteralPath $fieldsTemp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host 'PASS mailbox-fields'
+
     # --- log-format ---------------------------------------------------------
     $expectedLog = "14:02:32 " + 'architect'.PadRight(9) + ": start - start"
     Assert-TlEqual (Format-LogLine 'architect' 'start' 'start' '14:02:32') $expectedLog 'log-format' 'the log4j line shape is stable'
@@ -4882,6 +5083,29 @@ function Invoke-ToolingSelfTests {
         }
     }
     Write-Host 'PASS mailbox-docs'
+
+    # --- mailbox-docs-followups ---------------------------------------------
+    # Both docs state the structured fields, strict severity, Windows id
+    # handling, manual cleanup, and the tighter size definitions.
+    foreach ($docPair in @(
+            @('ai-assisted-development.md', (Get-Content -LiteralPath (Join-Path $script:RepoRoot 'docs\developer\ai-assisted-development.md') -Raw)),
+            @('agent-briefs.md', (Get-Content -LiteralPath (Join-Path $script:RepoRoot 'docs\developer\agent-briefs.md') -Raw)))) {
+        $docName = $docPair[0]
+        $docText = $docPair[1]
+        foreach ($field in @('attempt', 'round', 'in_reply_to')) {
+            Assert-TlTrue ($docText -match ('\b' + $field + '\b')) 'mailbox-docs-followups' ("$docName names the message field $field")
+        }
+        Assert-TlTrue ($docText -match '(?i)\bseverity\b[^\n]{0,120}\blow\b[^\n]{0,40}\bmedium\b[^\n]{0,40}\bhigh\b[^\n]{0,40}\bcritical\b[^\n]{0,80}lowercase') 'mailbox-docs-followups' ("$docName requires lowercase severity low|medium|high|critical")
+        Assert-TlTrue ($docText -match '(?i)\btrivial\b[^\n]{0,120}one[- ]or[- ]two[- ]line[^\n]{0,120}no (behavior|functional) change') 'mailbox-docs-followups' ("$docName defines trivial as one or two lines with no behavior change")
+        Assert-TlTrue ($docText -match '(?i)\bsmall\b[^\n]{0,120}(one file|single file)[^\n]{0,120}(API|wire)') 'mailbox-docs-followups' ("$docName defines small as localized to one file or function with no API or wire change")
+        Assert-TlTrue ($docText -match '(?i)\bnormal\b[^\n]{0,120}(multiple files|everything else)') 'mailbox-docs-followups' ("$docName defines normal as multiple files or everything else")
+        Assert-TlTrue ($docText -match '(?i)trailing[- ]dot') 'mailbox-docs-followups' ("$docName states the trailing-dot Windows id handling")
+        Assert-TlTrue ($docText -match '(?i)reserved[^\n]{0,120}\bCON\b[^\n]{0,120}\bPRN\b') 'mailbox-docs-followups' ("$docName names reserved Windows device ids")
+        Assert-TlTrue ($docText -match 'CON\.txt') 'mailbox-docs-followups' ("$docName names reserved ids with an extension")
+        Assert-TlTrue ($docText -match '(?i)all[- ]dots') 'mailbox-docs-followups' ("$docName states that all-dots ids are rejected")
+        Assert-TlTrue ($docText -match '(?i)-Done[^\n]{0,40}-Remove[^\n]{0,120}mailbox') 'mailbox-docs-followups' ("$docName states that manual -Done and -Remove clean the mailbox")
+    }
+    Write-Host 'PASS mailbox-docs-followups'
 
     # --- grouped-task-brief-closes -----------------------------------------
     # A task with a closes array gets each tracking item's full text in the
@@ -7787,6 +8011,7 @@ function Invoke-SplitSelfTests {
             'Get-LeaseMinutes', 'ConvertTo-UtcDateTime', 'Get-ClaudePath', 'Enter-QueueLock',
             'Get-TaskAttemptLogPath', 'Get-TriageLogPath', 'Get-RepoHeadAndStatus',
             'Get-TaskMailboxId', 'Get-TaskMailboxDirectory', 'Initialize-TaskMailbox',
+            'Initialize-TaskMailboxForClaim',
             'Get-TaskMailboxMessageTypes', 'ConvertTo-TaskMailboxToken',
             'Write-TaskMailboxMessage', 'ConvertFrom-TaskMailboxMessage',
             'Save-ReviewerMailboxFindings', 'ConvertFrom-TaskMailboxText',
@@ -7926,7 +8151,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 285'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 286'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })
