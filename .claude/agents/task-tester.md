@@ -48,7 +48,6 @@ You are the tester for flex-odbc. Follow
   as immutable `NNNN-task-tester-revision.md` files with `from`, `to`,
   `type: revision`, and `refs`. Return a short summary: status, mailbox
   paths, and a one-line outcome.
-  Reviewer findings are saved by `scripts/persist-reviewer-mailbox.ps1`.
 
 Tool lists limit scope; they do not grant permission. Normal permission rules
 still apply.

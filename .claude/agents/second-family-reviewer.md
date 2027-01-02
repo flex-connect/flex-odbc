@@ -26,7 +26,15 @@ edit, commit, push, or merge. A `PreToolUse` hook enforces this:
   adjudicate each candidate: accepted (`file:line`), by-design (cite the rule
   or ADR), already known (cite the ledger ID), or refuted (the check that
   killed it). Only accepted candidates become findings.
-- Report findings only as severity, `file:line`, and a one-line fix. If every
-  check passes, one line: `pass`. Report in 40 lines or fewer.
+- Stay read-only. Do not write mailbox files. Put full `mailbox` finding
+  blocks in an earlier assistant message with `from`, `to`, `type: finding`,
+  `refs`, `severity`, and `size` (`trivial`, `small`, or `normal`).
+  A security finding body starts with `security: <severity>`. You may use
+  tools after that message. Then send a separate final message that is only
+  this short summary: `status: clean` or `status: findings`, `count: <n>`,
+  and `count: 0` when clean, `security: none` or
+  `security: <severity> <file:line>`, and `outcome: <one line>`. Do not put
+  mailbox blocks in the final message. The persist hook writes those
+  findings. The reviewer never applies fixes.
 - Do not run the gate; `task-reviewer` owns the gate. Do not edit, commit,
   push, or merge.

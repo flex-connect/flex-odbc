@@ -72,13 +72,15 @@ file-writing cmdlets, `git add`/`commit`/`checkout`/`restore`/`stash`,
   review pass. Re-review only when a `medium` or higher finding, or a
   `security:` finding, remains. Cite the symbol, function, or test name; do
   not cite a bare line number.
-- Report in 40 lines or fewer. List findings only as severity, the symbol or
-  test name, and a one-line fix. If every check passes, one line: `pass`.
 - Stay read-only. Do not write mailbox files. Put full `mailbox` finding
   blocks in an earlier assistant message with `from`, `to`, `type: finding`,
   `refs`, `severity`, and `size` (`trivial`, `small`, or `normal`).
-  The final message is only a short summary: status, count, outcome, and
-  for each finding severity, security, size, file:line + symbol. Always
-  flag security findings in the summary. The persist hook writes those
-  findings. Never apply fixes.
-  Reviewer findings are saved by `scripts/persist-reviewer-mailbox.ps1`.
+  A security finding body starts with `security: <severity>`. You may use
+  tools after that message. Then send a separate final message that is only
+  this short summary: `status: clean` or `status: findings`, `count: <n>`,
+  and `count: 0` when clean, `security: none` or
+  `security: <severity> <file:line>`, and `outcome: <one line>`. Do not put
+  mailbox blocks in the final message. The persist hook writes those
+  findings. The reviewer never applies fixes.
+- Put findings in the earlier mailbox message. The final message is only
+  the short summary above. A clean review uses `count: 0`.

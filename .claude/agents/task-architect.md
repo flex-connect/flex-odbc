@@ -79,8 +79,9 @@ Stage machine:
   change is one or two lines, it changes no behavior (typos, names, comments,
   doc wording), and it touches no frozen fixture path, unsafe, FFI, or wire
   code. Everything else goes to the coder with the message file path.
-  After the reviewer returns, read `review-persist.json` in the mailbox.
-  A missing or failed receipt is not a clean review.
+  Immediately when each reviewer returns, and before checkpointing
+  reviewer-done, read `review-persist-<agent-type>.json` for that reviewer.
+  A missing, pending, or failed receipt is not a clean review.
   Batch every remaining `low` finding into one fix and do not spawn another
   reviewer pass when only `low` findings remain. Re-review only when a
   `medium` or higher finding, or a `security:` finding, remains. Before a fix
@@ -151,12 +152,15 @@ Rules:
   `.local/queue/tasks/<id>/msgs/`. Pass only message file paths and your
   decisions. Require a short return summary: status, mailbox paths, and a
   one-line outcome. The persist hook writes reviewer findings from
-  `agent_transcript_path`. After review, read `review-persist.json`.
-  Retries and resumes keep existing mailbox messages.
-  Reviewer findings are saved by `scripts/persist-reviewer-mailbox.ps1`.
+  `agent_transcript_path` with `scripts/persist-reviewer-mailbox.ps1`.
+  Immediately when each reviewer returns, read
+  `review-persist-<agent-type>.json` for that reviewer before
+  checkpointing reviewer-done. Retries and resumes keep existing mailbox
+  messages.
 - You may read, test, and commit on the feature branch. You may not push,
-  open a PR, or merge; the runner delivers after `reviewed`. You may not edit implementation code except a finding that meets the
-  mailbox self-fix rule above.
+  open a PR, or merge; the runner delivers after `reviewed`. You may not edit
+  implementation code except a finding that meets the mailbox self-fix
+  rule above.
 - The fixture commit is frozen once coding starts, but a real spec/test defect
   may be revised: resume the tester, have it revise the spec/test code and
   scenarios, commit the new fixture, re-checkpoint `fixture-committed`, then

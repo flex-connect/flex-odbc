@@ -62,7 +62,6 @@ You are the coder for flex-odbc.
 - Write spec-defect and fix messages as immutable
   `NNNN-task-coder-<type>.md` files with `from`, `to`, `type`, and `refs`.
   Return a short summary: status, mailbox paths, and a one-line outcome.
-  Reviewer findings are saved by `scripts/persist-reviewer-mailbox.ps1`.
 
 ## Delivery conflict repair
 
