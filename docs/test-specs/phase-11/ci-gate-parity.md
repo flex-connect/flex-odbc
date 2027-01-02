@@ -26,8 +26,8 @@ Accept any form:
 - **B — workspace form:** replace the `flex-odbc --lib` and `flex-odbc-proto`
   steps with
   `cargo test --workspace --exclude flex-odbc-perf --exclude flex-odbc-abi-tests --exclude flex-odbc-test-harness --exclude client-simulator --exclude flex-odbc-rust-sample -- --test-threads=1`.
-- **C — shared runner (current, CI028):**
-  `.\scripts\run-test-binaries.ps1 -Package 'flex-odbc','flex-odbc-proto','flex-odbc-server','flex-odbc-setup','flex-odbc-test-support','flex-odbc-perf'`
+- **C — shared runner (current, CI028; CI032 adds `client-simulator`):**
+  `.\scripts\run-test-binaries.ps1 -Package 'flex-odbc','flex-odbc-proto','flex-odbc-server','flex-odbc-setup','flex-odbc-test-support','flex-odbc-perf','client-simulator'`
   replaces the six sequential package test steps; each test binary still runs
   with `--test-threads=1` in its own process.
 
@@ -38,16 +38,16 @@ Add a guard step to the `test` job, before the test steps (or with
 `if: ${{ !cancelled() }}`), `shell: pwsh`, that:
 
 - parses `Cargo.toml` `[workspace] members` and each member's `[package] name`;
-- declares `$tested = @('flex-odbc', 'flex-odbc-proto', 'flex-odbc-server', 'flex-odbc-setup', 'flex-odbc-test-support')`
-  and `$excluded = @('flex-odbc-perf', 'flex-odbc-abi-tests', 'flex-odbc-test-harness', 'client-simulator', 'flex-odbc-rust-sample')`;
+- declares `$tested = @('flex-odbc', 'flex-odbc-proto', 'flex-odbc-server', 'flex-odbc-setup', 'flex-odbc-test-support', 'flex-odbc-perf', 'client-simulator')`
+  and `$excluded = @('flex-odbc-abi-tests', 'flex-odbc-test-harness', 'flex-odbc-rust-sample')`
+  (CI032 moves `flex-odbc-perf` and `client-simulator` into the tested list);
 - exits 1 naming every workspace member in neither list;
 - exits 1 naming any name in `$tested` or `$excluded` that is not a workspace
   member, and any name in both lists.
 
-The excluded packages are covered elsewhere: `flex-odbc-perf` is built in
-`build` (ADR 0016 decision 6), `flex-odbc-abi-tests` in `abi_test`,
-`flex-odbc-test-harness` in `conformance`, `client-simulator` in
-`client-simulator`, `flex-odbc-rust-sample` in `samples_rust`.
+The excluded packages are covered elsewhere: `flex-odbc-abi-tests` in
+`abi_test`, `flex-odbc-test-harness` in `conformance`, `flex-odbc-rust-sample`
+in `samples_rust`.
 
 ### 2. `PROTO_COMPAT_BASE` in the gate and parallel jobs
 

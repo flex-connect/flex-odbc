@@ -41,6 +41,11 @@ setup DLL, proto, mock, and samples are unchanged.
   writes `target\installer\flex-odbc-<version>-x64.msi` and
   `target\installer\flex-odbc-<version>-x64.msi.sha256`. The version is the
   workspace `Cargo.toml` version unless `-Version` overrides it.
+- CI032: `-SkipCustomAction` reuses an existing
+  `target\installer-custom-action\release\flex_odbc_installer_ca.dll` instead
+  of running the custom-action cargo build, and `-SkipToolRestore` skips
+  `dotnet tool restore`. Defaults are unchanged; `installer_build` stages the
+  DLL built once by `build_release` and passes both switches.
 
 ### Registry values
 

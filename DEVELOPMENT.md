@@ -240,7 +240,9 @@ The client simulator (`tools/client-simulator`) is a separate workspace member:
 - `tests/replay_direct.rs` replays both fixtures against the mock.
 - DM mode needs a pre-registered DSN; the `E2E tests` job provisions one with
   `scripts/test-dm.ps1 -ClientSimulator` and replays the Import fixture with
-  `--sample-sql --strict`.
+  `--sample-sql --strict`. The job installs no Rust: it stages the debug
+  artifact and passes `-SkipBuild` to `scripts/replay-scenarios.ps1` and
+  `scripts/test-dm.ps1`.
 - Crate tests: see [BUILD.md](./BUILD.md#testing). Details:
   `tools/client-simulator/README.md`,
   `docs/test-specs/phase-4/power-bi-import-trace.md`, and
@@ -254,11 +256,14 @@ Cross-implementation conformance uses the harness CLI (`test-harness`):
   `FLEX_ODBC_CONFORMANCE_SIDECARS` (or repeated `--sidecar` arguments), either
   through the linked library (`--library`) or a built DLL (`--dll <path>`).
 - CI's `build_debug` job builds the debug harness CLI, mock sidecar,
-  `rust-sidecar.exe`, and debug perf tool in one cargo invocation, plus
-  dm-proxy, and uploads `flex-odbc-debug-binaries`; `build_release` runs
-  `build-sdk.ps1 -SkipSample`, builds the release perf tool with `--locked`,
-  and uploads `flex-odbc-release-binaries` and `flex-odbc-perf-release` (the
-  `perf` job downloads it instead of restoring a release target cache).
+  `rust-sidecar.exe`, `client-simulator.exe`, and debug perf tool in one cargo
+  invocation, plus dm-proxy, and uploads `flex-odbc-debug-binaries`;
+  `build_release` runs `build-sdk.ps1 -SkipSample`, builds the release perf
+  tool with `--locked`, builds the installer custom action once, and uploads
+  `flex-odbc-release-binaries` and `flex-odbc-perf-release` (the `perf` job
+  downloads it instead of restoring a release target cache). `installer_build`
+  reuses the release custom action with `build-installer.ps1 -SkipBuild
+  -SkipCustomAction` and installs no Rust.
 - The `samples_rust`, `samples_csharp`, and `samples_java` jobs (`Rust sample`,
   `C# sample`, `Java sample`) download `flex-odbc-debug-binaries`, each build
   only their own sidecar, and run the downloaded harness in DLL mode against

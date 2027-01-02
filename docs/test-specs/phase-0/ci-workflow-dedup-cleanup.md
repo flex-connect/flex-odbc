@@ -135,21 +135,25 @@ Out of scope:
     restore-keys `${{ runner.os }}-cargo-deps-`.
   - Debug target cache when `target == 'debug'`: path `target/debug` plus
     `target/test-dll` when `test-dll == 'true'`, key
-    `${{ runner.os }}-cargo-debug-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}`,
-    restore-keys `${{ runner.os }}-cargo-debug-`; uses `actions/cache` when
-    `save-target == 'true'`, otherwise `actions/cache/restore`.
+    `${{ runner.os }}-cargo-debug-v2-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}-${{ hashFiles('sdk/**/*.rs', 'crates/**/*.rs', 'setup/**/*.rs', 'test-harness/**/*.rs', 'samples/**/*.rs', 'tools/**/*.rs', 'proto/**/*.proto', 'config/setup-schema.json', 'sdk/abi-tests/exported-symbols.txt', '**/build.rs') }}`
+    (CI032: the source hash uses explicit roots, never `**/*.rs`, which can
+    match `target/`), restore-keys `${{ runner.os }}-cargo-debug-v2-`; uses
+    `actions/cache` when `save-target == 'true'`, otherwise
+    `actions/cache/restore`.
   - Release target cache when `target == 'release'`: path `target/release`, key
     `${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}`,
     restore-keys `${{ runner.os }}-cargo-release-`; uses `actions/cache` when
     `save-target == 'true'`, otherwise `actions/cache/restore`.
-- `ci.yml` has 11 `./.github/actions/install-rust` uses:
+- `ci.yml` has 9 `./.github/actions/install-rust` uses (CI032: `installer_build`
+  and `client-simulator` reuse build artifacts and install no Rust):
   - `lint` passes `components: rustfmt, clippy` (CI029); the dedicated Lint
     job owns workspace and custom-action formatting and clippy.
-  - The other 10 (`dependency_scan`, `build_debug`, `build_release`,
-    `installer_build`, `unit_test`, `client-simulator`, `abi_test`,
-    `conformance`, `samples_rust`, `perf`) pass no components.
-- `ci.yml` has 8 `./.github/actions/cargo-cache` uses (the `perf` job
-  downloads the release benchmark binary artifact instead; step 1 CI speedup):
+  - The other 8 (`dependency_scan`, `build_debug`, `build_release`,
+    `unit_test`, `abi_test`, `conformance`, `samples_rust`, `perf`) pass no
+    components.
+- `ci.yml` has 7 `./.github/actions/cargo-cache` uses (the `perf` job
+  downloads the release benchmark binary artifact instead; step 1 CI speedup;
+  CI032 drops `client-simulator`):
   - `build_debug`: `save-deps: 'true'`, `save-target: 'true'`, `target: debug`,
     `test-dll: 'true'`.
   - `lint`: `target: debug` (restore-only: no save flags, no `test-dll`;
@@ -157,12 +161,12 @@ Out of scope:
   - `build_release`: `save-target: 'true'`, `target: release` (no
     `save-deps`).
   - `unit_test`: `target: debug` (no save flags, no `test-dll`).
-  - `client-simulator`, `abi_test`, `conformance`, `samples_rust`:
-    `target: debug`, `test-dll: 'true'` (no save flags).
+  - `abi_test`, `conformance`, `samples_rust`: `target: debug`,
+    `test-dll: 'true'` (no save flags).
 - No inline `dtolnay/rust-toolchain` remains in `ci.yml`. No cargo-cache
   consumer job (`build_debug`, `lint`, `build_release`, `unit_test`,
-  `client-simulator`, `abi_test`, `conformance`, `samples_rust`) uses
-  `actions/cache` inline; `dependency_scan` keeps its CI9 `actions/cache` step.
+  `abi_test`, `conformance`, `samples_rust`) uses `actions/cache` inline;
+  `dependency_scan` keeps its CI9 `actions/cache` step.
 
 ### CI8 — samples_rust uses the debug artifact
 
@@ -211,7 +215,7 @@ by the tester. Hermetic: reads repository files only.
   composite action with input `components` default `''`, using
   `dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31`,
   `toolchain: 1.100.1`, and `components: ${{ inputs.components }}`; `ci.yml`
-  has 11 uses, only `lint` passes `components: rustfmt, clippy`, the other 10
+  has 9 uses, only `lint` passes `components: rustfmt, clippy`, the other 8
   pass none, and no inline `dtolnay/rust-toolchain` remains.
 - `ci-cargo-cache-action`: `.github/actions/cargo-cache/action.yml` is a
   composite action with defaults `save-deps` `'false'`, `save-target`
@@ -221,11 +225,12 @@ by the tester. Hermetic: reads repository files only.
   debug and release target cache blocks (path, key, restore-keys,
   `target == 'debug'`/`'release'`, `test-dll == 'true'` adding
   `target/test-dll`) with `save-target == 'true'` choosing `actions/cache` vs
-  `actions/cache/restore`; `ci.yml` has 8 uses with the per-job inputs above
-  (only `build_debug` sets `save-deps: 'true'`; `build_release` sets
-  `save-target: 'true'` and neither sets `save`); none of those 8 consumer
-  jobs uses `actions/cache` inline (`dependency_scan`'s CI9 cache step is
-  allowed).
+  `actions/cache/restore`; the debug key is the CI032 `cargo-debug-v2-` key
+  with the explicit source-root hash and no `**/*.rs`; `ci.yml` has 7 uses
+  with the per-job inputs above (only `build_debug` sets `save-deps: 'true'`;
+  `build_release` sets `save-target: 'true'` and neither sets `save`); none of
+  those 7 consumer jobs uses `actions/cache` inline (`dependency_scan`'s CI9
+  cache step is allowed).
 - `ci-lint-job` (CI029): `lint` (`Lint`) needs `changes`, uses the same `if`
   as `build_debug`, runs on `windows-latest` with `timeout-minutes: 30`,
   checks out the repository, installs Rust with
@@ -237,7 +242,8 @@ by the tester. Hermetic: reads repository files only.
   and `cargo clippy --manifest-path installer\custom-action\Cargo.toml -- -D warnings`,
   and uses neither inline `actions/cache` nor `dtolnay/rust-toolchain`;
   no job other than `lint` runs `cargo fmt` or `cargo clippy`, and
-  `build_debug` and `installer_build` pass no `components`.
+  `build_debug` passes no `components`; `installer_build` has no
+  `install-rust` use and no cargo command (CI032).
 - `ci-samples-rust-uses-artifact`: `samples_rust` has no `Build Rust sample`
   step and no `cargo build -p flex-odbc-rust-sample`; it copies
   `artifacts\rust-sidecar.exe` to `target\debug\rust-sidecar.exe` and keeps
@@ -265,16 +271,38 @@ by the tester. Hermetic: reads repository files only.
 - `ci-build-release-skip-sample` (CI026): `build_release` runs
   `.\scripts\build-sdk.ps1 -SkipSample` and no bare
   `run: .\scripts\build-sdk.ps1`.
-- `ci-build-debug-single-rust-build` (CI026): `build_debug` runs one
-  `cargo build -p flex-odbc-test-harness -p flex-odbc-perf -p flex-odbc-rust-sample`
+- `ci-build-debug-single-rust-build` (CI026, CI032): `build_debug` runs one
+  `cargo build -p flex-odbc-test-harness -p flex-odbc-perf -p flex-odbc-rust-sample -p client-simulator`
   with no separate harness+perf build, no separate
-  `cargo build -p flex-odbc-rust-sample`, and no `Build Rust sample sidecar`
-  step.
+  `cargo build -p flex-odbc-rust-sample`, no separate
+  `cargo build -p client-simulator`, no `Build Rust sample sidecar` step, and
+  stages `client-simulator.exe`.
+- `ci-e2e-no-rust` (CI032): `client-simulator` has no `install-rust`, no
+  `cargo-cache`, no `actions/cache`, no `dtolnay/rust-toolchain`, and no cargo
+  command; it keeps `needs: [build_debug, build_release]`, downloads both
+  artifacts, uses `stage-binaries`, and runs
+  `.\scripts\replay-scenarios.ps1 -Parallel -SkipBuild` and
+  `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup -ClientSimulator -SkipBuild`.
+- `ci-stage-binaries-client-simulator` (CI032): `stage-binaries/action.yml`
+  copies `artifacts\client-simulator.exe` to `target\debug\`.
+- `ci-build-release-installer-custom-action` (CI032): `build_release` runs
+  `cargo build --release --locked --manifest-path installer\custom-action\Cargo.toml --target-dir target\installer-custom-action`
+  and stages `target\installer-custom-action\release\flex_odbc_installer_ca.dll`.
+- `ci-installer-build-reuses-artifacts` (CI032): `installer_build` has no
+  `install-rust` and no cargo command, stages
+  `artifacts\flex_odbc_installer_ca.dll` to
+  `target\installer-custom-action\release\flex_odbc_installer_ca.dll`, runs
+  `.\scripts\build-installer.ps1 -SkipBuild -SkipCustomAction` and
+  `.\scripts\build-installer.ps1 -SkipBuild -Version $next -SkipCustomAction -SkipToolRestore`,
+  and keeps `actions/setup-dotnet@`.
+- `ci-script-skip-build-switches` (CI032): `scripts/replay-scenarios.ps1` and
+  `scripts/test-dm.ps1` declare `[switch]$SkipBuild`; `scripts/build-installer.ps1`
+  declares `[switch]$SkipCustomAction` and `[switch]$SkipToolRestore`.
 
 Red before implementation: `scripts/restrict-launch-dacl.ps1`,
 `.github/actions/install-rust/action.yml`, and
 `.github/actions/cargo-cache/action.yml` are absent; `ci.yml` still has inline
-`dtolnay/rust-toolchain`, inline `actions/cache` in the eight cargo-cache
+`dtolnay/rust-toolchain`, inline `actions/cache` in the seven cargo-cache
 consumer jobs, inline `SetAccessRuleProtection` in `unit_test`/`conformance` and in
 `stage-binaries/action.yml`; `dependency_scan` has no `cargo-deny-cache`;
 `samples_rust` still runs `Build Rust sample`; `samples_csharp` still builds
@@ -289,13 +317,14 @@ maps to one gate self-test ID:
 | Requirement / sub-item | Test ID | Command |
 |---|---|---|
 | CI6 — shared DACL script extracted; unit_test/conformance/stage-binaries call it; no inline block | `ci-dacl-script-extracted` | `.\scripts\gate.ps1 -SelfTest` |
-| CI7 — `install-rust` composite action; 11 uses in ci.yml; no inline dtolnay | `ci-install-rust-action` | `.\scripts\gate.ps1 -SelfTest` |
-| CI7 — `cargo-cache` composite action with `save-deps`/`save-target`; 8 uses with per-job inputs; no inline `actions/cache` in those 8 jobs | `ci-cargo-cache-action` | `.\scripts\gate.ps1 -SelfTest` |
+| CI7 — `install-rust` composite action; 9 uses in ci.yml; no inline dtolnay | `ci-install-rust-action` | `.\scripts\gate.ps1 -SelfTest` |
+| CI7 — `cargo-cache` composite action with `save-deps`/`save-target`; 7 uses with per-job inputs; debug key v2 with explicit source hash; no inline `actions/cache` in those 7 jobs | `ci-cargo-cache-action` | `.\scripts\gate.ps1 -SelfTest` |
 | CI029 — dedicated `lint` job owns workspace and custom-action fmt/clippy; restore-only debug cache; build jobs drop lint | `ci-lint-job` | `.\scripts\gate.ps1 -SelfTest` |
 | CI8 — samples_rust copies the staged `rust-sidecar.exe` instead of rebuilding | `ci-samples-rust-uses-artifact` | `.\scripts\gate.ps1 -SelfTest` |
 | CI9 — dependency_scan caches `cargo-deny` binary keyed by version | `ci-cargo-deny-cache` | `.\scripts\gate.ps1 -SelfTest` |
 | CI10 — samples_csharp no longer builds `SqlServerBaseline.csproj` | `ci-samples-csharp-no-baseline-build` | `.\scripts\gate.ps1 -SelfTest` |
 | CI026 — perf downloads the release perf artifact; build_release skips the sample; build_debug builds harness+perf+sample in one invocation | `ci-perf-uses-release-artifact`, `ci-build-release-skip-sample`, `ci-build-debug-single-rust-build` | `.\scripts\gate.ps1 -SelfTest` |
+| CI032 — E2E job runs no Rust and passes `-SkipBuild`; stage-binaries copies client-simulator; build_release builds/stages the installer custom action; installer_build reuses it; scripts declare the skip switches | `ci-e2e-no-rust`, `ci-stage-binaries-client-simulator`, `ci-build-release-installer-custom-action`, `ci-installer-build-reuses-artifacts`, `ci-script-skip-build-switches` | `.\scripts\gate.ps1 -SelfTest` |
 
 ## Verification commands
 

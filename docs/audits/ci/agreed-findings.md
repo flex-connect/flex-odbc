@@ -80,9 +80,11 @@ registered yet.
   (already stages `flex_odbc_test.dll`) or the perf job.
 - **Scope.** One reviewable PR (`.github/workflows/ci.yml`).
 - **Status.** wontfix (2026-12-31, task CI001; note 2027-01-01: cache key now
-  hashes `Cargo.lock`, every `Cargo.toml`, and `rust-toolchain.toml`).
+  hashes `Cargo.lock`, every `Cargo.toml`, and `rust-toolchain.toml`; note
+  2027-01-02: the debug key is `cargo-debug-v2-<lock/manifest/toolchain
+  hash>-<source hash>` over explicit source roots).
   `build_debug` is the only saver of the debug target cache
-  (`cargo-debug-<hash>`); a `needs:
+  (`cargo-debug-v2-<hash>`); a `needs:
   changes` job can start before that cache is saved and rebuild from scratch.
   The wait buys the warm cache and the debug artifact, not only the 9 s parity
   step. `unit_test` keeps `needs: build_debug`, the download, and the parity

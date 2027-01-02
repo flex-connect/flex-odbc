@@ -1,6 +1,7 @@
 # Build the flex-odbc Windows installer (MSI). Builds the release driver and
 # setup DLLs unless -SkipBuild is passed, stages the payload, builds the Rust
-# validation custom action, runs WiX v5 from .config/dotnet-tools.json, and
+# validation custom action unless -SkipCustomAction is passed, runs WiX v5
+# from .config/dotnet-tools.json (unless -SkipToolRestore is passed), and
 # writes target\installer\flex-odbc-<version>-x64.msi plus a .sha256 file.
 # -Version overrides the workspace Cargo.toml version. -SignThumbprint or
 # -SignPfx signs the MSI with signtool; unsigned otherwise.
@@ -8,6 +9,10 @@
 param(
     # Reuse an existing release build of flex_odbc.dll and flex_odbc_setup.dll.
     [switch]$SkipBuild,
+    # Reuse an existing installer custom action DLL instead of building it.
+    [switch]$SkipCustomAction,
+    # Skip `dotnet tool restore`; the pinned WiX tool must already be restored.
+    [switch]$SkipToolRestore,
     # Override the workspace Cargo.toml version (numeric x.y.z or x.y.z.w).
     [string]$Version = '',
     # Certificate thumbprint in the current user's certificate store.
@@ -144,14 +149,19 @@ try {
         throw "The installer logo icon was not found at $logoPath."
     }
 
-    Write-Host 'Building the installer validation custom action...' -ForegroundColor Cyan
-    & cargo build --manifest-path (Join-Path $installerDir 'custom-action\Cargo.toml') `
-        --release --target-dir (Join-Path $RepoRoot 'target\installer-custom-action')
-    if ($LASTEXITCODE -ne 0) {
-        throw "cargo build for the installer custom action failed with exit code $LASTEXITCODE."
+    if (-not $SkipCustomAction) {
+        Write-Host 'Building the installer validation custom action...' -ForegroundColor Cyan
+        & cargo build --manifest-path (Join-Path $installerDir 'custom-action\Cargo.toml') `
+            --release --target-dir (Join-Path $RepoRoot 'target\installer-custom-action')
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo build for the installer custom action failed with exit code $LASTEXITCODE."
+        }
     }
     $customActionDll = Join-Path $RepoRoot 'target\installer-custom-action\release\flex_odbc_installer_ca.dll'
     if (-not (Test-Path -LiteralPath $customActionDll -PathType Leaf)) {
+        if ($SkipCustomAction) {
+            throw "The installer custom action DLL was not found at $customActionDll; run without -SkipCustomAction."
+        }
         throw "The installer custom action DLL was not found at $customActionDll."
     }
 
@@ -166,10 +176,12 @@ try {
     Copy-Item -LiteralPath $licensePath -Destination (Join-Path $payloadDir 'LICENSE') -Force
     Copy-Item -LiteralPath $schemaPath -Destination (Join-Path $payloadDir 'config\setup-schema.json') -Force
 
-    Write-Host 'Restoring the pinned WiX tool...' -ForegroundColor Cyan
-    & dotnet tool restore
-    if ($LASTEXITCODE -ne 0) {
-        throw "dotnet tool restore failed with exit code $LASTEXITCODE."
+    if (-not $SkipToolRestore) {
+        Write-Host 'Restoring the pinned WiX tool...' -ForegroundColor Cyan
+        & dotnet tool restore
+        if ($LASTEXITCODE -ne 0) {
+            throw "dotnet tool restore failed with exit code $LASTEXITCODE."
+        }
     }
 
     $msiPath = Join-Path $outputDir "flex-odbc-$Version-x64.msi"
