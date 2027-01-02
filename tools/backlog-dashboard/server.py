@@ -1183,7 +1183,7 @@ def run_self_tests() -> int:
                     "id": "open-task",
                     "title": "Open task",
                     "status": "pending",
-                    "goal": "Fix DEF-2026-12-01-alpha-issue",
+                    "goal": "Fix CMP001-alpha-issue",
                     "closes": ["T-7"],
                     "pr": "https://github.com/flex-connect/flex-odbc/pull/1187",
                 },
@@ -1191,7 +1191,7 @@ def run_self_tests() -> int:
                     "id": "done-task",
                     "title": "Done task",
                     "status": "done",
-                    "goal": "Fix DEF-2026-12-01-beta-issue",
+                    "goal": "Fix CMP002-beta-issue",
                 },
                 {
                     "id": "field-task",
@@ -1248,31 +1248,31 @@ def run_self_tests() -> int:
         }
         (queue_dir / "tasks.json").write_text(json.dumps(tasks), encoding="utf-8")
         write_item(
-            "DEF-2026-12-01-alpha-issue", "open", "open", "Alpha",
+            "CMP001-alpha-issue", "open", "open", "Alpha",
             ["- Function: SQLAlpha"],
         )
         write_item(
-            "DEF-2026-12-01-beta-issue", "open", "open", "Beta",
+            "CMP002-beta-issue", "open", "open", "Beta",
             ["- Function: SQLBeta"],
         )
         write_item(
-            "DEF-2026-12-01-gamma-issue", "open", "open", "Gamma",
+            "CMP003-gamma-issue", "open", "open", "Gamma",
             ["- Function: SQLGamma", "- Task: field-task"],
         )
         write_item(
-            "DEF-2026-12-01-delta-issue", "open", "open", "Delta",
+            "CMP004-delta-issue", "open", "open", "Delta",
             ["- Function: SQLDelta", "- Task: ghost-task"],
         )
         write_item(
-            "DEF-2026-12-01-epsilon-issue", "open", "open", "Epsilon",
+            "CMP005-epsilon-issue", "open", "open", "Epsilon",
             ["- Function: SQLEpsilon"],
         )
         write_item(
-            "DEF-2026-12-01-zeta-issue", "resolved", "resolved (2026-12-02)", "Zeta",
+            "CMP006-zeta-issue", "resolved", "resolved (2026-12-02)", "Zeta",
             ["- Function: SQLZeta"],
         )
         write_item(
-            "DEF-2026-12-01-candidate-task", "open", "open", "Candidate",
+            "CMP007-candidate-task", "open", "open", "Candidate",
             ["- Function: SQLCandidate"],
         )
         (root / "docs" / "tracking" / "items.csv").write_text(
@@ -1346,7 +1346,7 @@ def run_self_tests() -> int:
         check(
             "merged queue detail",
             by_key["tracking:T-1"]["detail"]["queue"]["goal"]
-            == "Fix DEF-2026-12-01-alpha-issue",
+            == "Fix CMP001-alpha-issue",
         )
         check("tracking deferred merged", by_key["tracking:T-2"]["source"] == "queue")
         check(
