@@ -4382,13 +4382,13 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ($mailboxRepairBrief -match '(?i)\bFFI\b') 'mailbox-brief' 'the repair brief excludes FFI code from self-fix'
     Assert-TlTrue ($mailboxRepairBrief -match '(?i)\bwire\b') 'mailbox-brief' 'the repair brief excludes wire code from self-fix'
     Assert-TlTrue ($mailboxRepairBrief -match '(?i)3[- ]round') 'mailbox-brief' 'the repair brief keeps the 3-round limit'
-    $mailboxRecoveryBrief = Build-ArchitectRecoveryBrief $briefTask ''
+    $mailboxRecoveryBrief = Build-ArchitectRecoveryBrief $briefTask '' $mailboxBriefQueue
     Assert-TlTrue ($mailboxRecoveryBrief -match 'tasks[\\/][^\\/\s''"]+[\\/]msgs') 'mailbox-brief' 'the recovery brief names the per-task mailbox folder'
     foreach ($field in @('from', 'to', 'type')) {
         Assert-TlTrue ($mailboxRecoveryBrief -match ('\b' + $field + '\b')) 'mailbox-brief' ("the recovery brief names the message field $field")
     }
     Assert-TlTrue ($mailboxRecoveryBrief -match '(?i)3[- ]round') 'mailbox-brief' 'the recovery brief keeps the 3-round limit'
-    $mailboxConflictBrief = Build-ArchitectConflictRepairBrief $briefTask '77' @('sdk/src/lib.rs') 'abc1234' '' $false
+    $mailboxConflictBrief = Build-ArchitectConflictRepairBrief $briefTask '77' @('sdk/src/lib.rs') 'abc1234' '' $false $mailboxBriefQueue
     Assert-TlTrue ($mailboxConflictBrief -match 'tasks[\\/][^\\/\s''"]+[\\/]msgs') 'mailbox-brief' 'the conflict repair brief names the per-task mailbox folder'
     foreach ($field in @('from', 'to', 'type')) {
         Assert-TlTrue ($mailboxConflictBrief -match ('\b' + $field + '\b')) 'mailbox-brief' ("the conflict repair brief names the message field $field")
@@ -4636,6 +4636,73 @@ function Invoke-ToolingSelfTests {
         $alertOut = $alertInput | & $hookExe -NoProfile -File $alertScript
         Assert-TlEqual $LASTEXITCODE 0 'mailbox-hook' 'the parent alert hook exits 0'
         Assert-TlTrue (($alertOut | Out-String) -match 'not a clean review') 'mailbox-hook' 'a pending receipt is reported to the parent architect'
+
+        $objectAlert = @{
+            hook_event_name = 'PostToolUse'
+            tool_name = 'Agent'
+            agent_type = 'task-architect'
+            tool_input = @{ subagent_type = 'task-reviewer' }
+            tool_response = @{
+                status = 'completed'
+                agentId = 'rev-pending'
+                content = @(@{ type = 'text'; text = $cleanSummary })
+            }
+        } | ConvertTo-Json -Compress -Depth 6
+        $objectOut = $objectAlert | & $hookExe -NoProfile -File $alertScript
+        Assert-TlTrue (($objectOut | Out-String) -match 'not a clean review') 'mailbox-hook' 'an object Agent response reports a pending receipt'
+
+        $invalidAlert = @{
+            hook_event_name = 'PostToolUse'
+            tool_name = 'Agent'
+            agent_type = 'task-architect'
+            tool_input = @{ subagent_type = 'task-reviewer' }
+            tool_response = @{
+                status = 'completed'
+                agentId = 'rev-clean'
+                content = 'pass'
+            }
+        } | ConvertTo-Json -Compress -Depth 6
+        $invalidOut = $invalidAlert | & $hookExe -NoProfile -File $alertScript
+        Assert-TlTrue (($invalidOut | Out-String) -match 'not a clean review') 'mailbox-hook' 'an invalid reviewer summary is reported to the architect'
+
+        $backgroundAlert = @{
+            hook_event_name = 'PostToolUse'
+            tool_name = 'Agent'
+            agent_type = 'task-architect'
+            tool_input = @{ subagent_type = 'task-reviewer' }
+            tool_response = @{
+                status = 'async_launched'
+                agentId = 'rev-pending'
+                description = 'review'
+                prompt = 'review'
+                outputFile = 'out.txt'
+            }
+        } | ConvertTo-Json -Compress -Depth 6
+        $backgroundOut = $backgroundAlert | & $hookExe -NoProfile -File $alertScript
+        Assert-TlTrue (-not (($backgroundOut | Out-String) -match 'not a clean review')) 'mailbox-hook' 'a background launch does not treat a pending receipt as a finished review'
+
+        $metaSummary = "status: findings`ncount: 1`nsecurity: none`noutcome: one low finding"
+        $metaBlock = $findingBlock -replace 'sdk/src/lib.rs:12', 'sdk/src/lib.rs:77'
+        $metaTranscript = Join-Path $hookTemp 'meta.jsonl'
+        Set-Content -LiteralPath $metaTranscript -Encoding utf8 -Value @(
+            (@{ type = 'user'; message = @{ role = 'user'; content = 'review' } } | ConvertTo-Json -Compress)
+            (@{ type = 'assistant'; message = @{ role = 'assistant'; content = $metaBlock } } | ConvertTo-Json -Compress)
+            (@{ type = 'user'; isMeta = $true; message = @{ role = 'user'; content = 'injected reminder' } } | ConvertTo-Json -Compress)
+            (@{ type = 'system'; message = @{ role = 'user'; content = 'system note' } } | ConvertTo-Json -Compress)
+            (@{ type = 'assistant'; message = @{ role = 'assistant'; content = $metaSummary } } | ConvertTo-Json -Compress)
+        )
+        $metaInput = @{
+            hook_event_name = 'SubagentStop'
+            agent_type = 'task-reviewer'
+            agent_id = 'rev-meta'
+            agent_transcript_path = $metaTranscript
+            last_assistant_message = $metaSummary
+        } | ConvertTo-Json -Compress
+        $beforeMeta = @(Get-ChildItem -LiteralPath $primaryMailbox -Filter '*-finding.md' -ErrorAction SilentlyContinue).Count
+        $metaInput | & $hookExe -NoProfile -File $hookScript | Out-Null
+        Assert-TlEqual $LASTEXITCODE 0 'mailbox-hook' 'an injected meta row does not drop earlier findings'
+        $afterMeta = @(Get-ChildItem -LiteralPath $primaryMailbox -Filter '*-finding.md' -ErrorAction SilentlyContinue).Count
+        Assert-TlEqual $afterMeta ($beforeMeta + 1) 'mailbox-hook' 'the meta-row review persists the finding written before the injected row'
 
         Remove-Item Env:FLEX_ODBC_QUEUE_PATH -ErrorAction SilentlyContinue
         $hookInput | & $hookExe -NoProfile -File $hookScript | Out-Null
@@ -7729,7 +7796,7 @@ function Invoke-SplitSelfTests {
             'Test-ReviewNeedsRereview',
             'Build-ArchitectPrFollowUpBrief', 'Get-BaseDeniedTools',
             'Get-ConflictRepairDeniedTools', 'Get-PrFollowUpDeniedTools',
-            'Build-ArchitectRecoveryBrief', 'Build-TriageBrief', 'Get-RecoveryContext',
+            'Get-ArchitectMailboxInstruction', 'Build-ArchitectRecoveryBrief', 'Build-TriageBrief', 'Get-RecoveryContext',
             'Get-TriageVerdictContract', 'Get-ArchitectContext', 'Get-TaskCompact',
             'Get-TrackingItemTexts', 'Get-TriageTimeline', 'Get-LastCiConclusion'
         )
@@ -7781,7 +7848,7 @@ function Invoke-SplitSelfTests {
     foreach ($m in $expectedByModule.Keys) {
         foreach ($n in $expectedByModule[$m]) { $expectedAll.Add($n) }
     }
-    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 284'
+    Assert-SpEqual $allNames.Count $expectedAll.Count 'split-function-coverage' 'the total function count is 285'
     $dupes = @($allNames | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
     Assert-SpTrue ($dupes.Count -eq 0) 'split-function-coverage' ("duplicate functions: $($dupes -join ', ')")
     $missing = @($expectedAll | Where-Object { $allNames -notcontains $_ })

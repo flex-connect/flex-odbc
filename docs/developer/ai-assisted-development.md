@@ -443,8 +443,12 @@ text into the next agent's prompt. Each file is immutable and named
 (file:line and commit); findings also carry `severity` and `size`
 (`trivial`, `small`, or `normal`). The architect writes `decision` messages.
 The architect passes only the message file paths and its decisions to the
-next agent. Each subagent returns a short summary: status, mailbox paths,
-and a one-line outcome. The reviewer never applies fixes and stays
+next agent, and gives each subagent the exact absolute mailbox path from
+the architect brief. Coder and tester return status, mailbox paths, and a
+one-line outcome. The reviewer final message is status, count, security,
+and outcome. An identical finding reported again keeps its original
+mailbox file path. Mailbox cleanup at done runs inside the queue lock.
+The reviewer never applies fixes and stays
 read-only. Full `mailbox` finding blocks go in an earlier assistant
 message. A later tool call does not start a new review round. The final
 message is a separate short summary: `status: clean` or `status: findings`,
@@ -454,10 +458,15 @@ A SubagentStop hook reads `agent_transcript_path` (not the parent
 `transcript_path`) and `scripts/persist-reviewer-mailbox.ps1` writes the
 findings. SubagentStop `additionalContext` goes to the subagent, so a
 parent `Agent` PostToolUse hook reports a missing, pending, or failed
-receipt to the architect. Immediately when each reviewer returns, and
-before `reviewer-done`, the architect reads
-`review-persist-<agent-type>.json` for that reviewer. A missing, pending,
-or failed receipt is not a clean review. The architect decides who fixes each finding and records the
+receipt to the architect, and also reports an invalid reviewer summary.
+A completed Agent `tool_response` is an object with `status`, `agentId`,
+and `content`. A background launch returns `status: async_launched`
+before the review finishes. A resumed reviewer may return through
+`SendMessage` rather than a completed Agent call. In those cases the
+architect reads the receipt directly when the reviewer result arrives.
+Immediately when each reviewer returns, and before `reviewer-done`, the
+architect reads `review-persist-<agent-type>.json` for that reviewer. A
+missing, pending, or failed receipt is not a clean review. The architect decides who fixes each finding and records the
 outcome in the mailbox, either `fixed by architect in <sha>` or
 `sent to coder`. The architect fixes a finding itself only when severity is
 Low, the change is one or two lines, it changes no behavior (typos, names,
